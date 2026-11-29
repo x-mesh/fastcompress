@@ -132,6 +132,37 @@ func (z *Reader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// WriteTo writes the rest of the stream to w, and io.Copy calls it. w gets
+// each block straight from z's history, without a copy into another buffer.
+// Errors come after the bytes decoded before them, as from Read.
+func (z *Reader) WriteTo(w io.Writer) (int64, error) {
+	var total int64
+	for {
+		if z.r < len(z.hist) {
+			b := z.hist[z.r:]
+			n, err := w.Write(b)
+			if n < 0 || n > len(b) {
+				panic("zstd: invalid Write count")
+			}
+			z.r += n
+			total += int64(n)
+			if err == nil && n < len(b) {
+				err = io.ErrShortWrite
+			}
+			if err != nil {
+				return total, err
+			}
+		}
+		if z.err == io.EOF {
+			return total, nil
+		}
+		if z.err != nil {
+			return total, z.err
+		}
+		z.fill()
+	}
+}
+
 // Close returns z's decoder state for reuse. It does not close the
 // underlying reader. Reset makes z usable again.
 func (z *Reader) Close() error {
