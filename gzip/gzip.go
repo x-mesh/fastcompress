@@ -226,6 +226,38 @@ func (z *Reader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// WriteTo writes the rest of the stream to w, and io.Copy calls it. The
+// caller wants the whole stream, so each fill decodes streamChunk, and w gets
+// the bytes straight from z's buffer. Errors come after the bytes decoded
+// before them, as from Read.
+func (z *Reader) WriteTo(w io.Writer) (int64, error) {
+	var total int64
+	for {
+		if z.r < len(z.d.out) {
+			b := z.d.out[z.r:]
+			n, err := w.Write(b)
+			if n < 0 || n > len(b) {
+				panic("gzip: invalid Write count")
+			}
+			z.r += n
+			total += int64(n)
+			if err == nil && n < len(b) {
+				err = io.ErrShortWrite
+			}
+			if err != nil {
+				return total, err
+			}
+		}
+		if z.err == io.EOF {
+			return total, nil
+		}
+		if z.err != nil {
+			return total, z.err
+		}
+		z.fill(streamChunk)
+	}
+}
+
 // Close returns z's buffers for reuse. It does not close the underlying
 // reader, like compress/gzip. Reset makes z usable again.
 func (z *Reader) Close() error {
@@ -400,6 +432,9 @@ func (r *InflateReader) Reset(src io.Reader) {
 }
 
 func (r *InflateReader) Read(p []byte) (int, error) { return r.z.Read(p) }
+
+// WriteTo writes the rest of the stream to w, as Reader.WriteTo does.
+func (r *InflateReader) WriteTo(w io.Writer) (int64, error) { return r.z.WriteTo(w) }
 
 // Close returns r's buffers for reuse, as Reader.Close does. Reset makes r
 // usable again.

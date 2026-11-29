@@ -5,8 +5,9 @@
 // Close behave the same, and concatenated members are read as one stream.
 // Reader does not expose the gzip header fields (Name, Comment, ModTime).
 // A Read decodes about as much as it asks for, so a scan that reads the start
-// of many streams does not decode each one to the end. InflateReader reads a
-// raw DEFLATE stream, such as a zip entry, in the same way.
+// of many streams does not decode each one to the end. WriteTo, which io.Copy
+// calls, decodes 1 MB at a time. InflateReader reads a raw DEFLATE stream,
+// such as a zip entry, in the same way.
 // Gunzip and Inflate decode data that is already in memory; InflateLimit
 // stops at a limit on the output size, for data from an unknown source.
 //

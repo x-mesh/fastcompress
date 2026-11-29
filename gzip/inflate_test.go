@@ -341,6 +341,17 @@ func FuzzReader(f *testing.F) {
 		if err == nil && werr != nil && werr != io.EOF {
 			t.Fatalf("accepted input compress/gzip rejects: %v", werr)
 		}
+		// WriteTo decodes in steps of up to 1 MB
+		if z, err := NewReader(bytes.NewReader(b)); err == nil {
+			var buf bytes.Buffer
+			_, err = z.WriteTo(&buf)
+			if err == nil && werr == nil && !bytes.Equal(buf.Bytes(), want) {
+				t.Fatal("WriteTo: output differs from compress/gzip")
+			}
+			if err == nil && werr != nil && werr != io.EOF {
+				t.Fatalf("WriteTo: accepted input compress/gzip rejects: %v", werr)
+			}
+		}
 	})
 }
 
@@ -593,6 +604,112 @@ func TestShortRead(t *testing.T) {
 	}
 }
 
+var (
+	_ io.WriterTo = (*Reader)(nil)
+	_ io.WriterTo = (*InflateReader)(nil)
+)
+
+// limitWriter takes n bytes, then returns err, or makes a short write if err
+// is nil.
+type limitWriter struct {
+	buf bytes.Buffer
+	n   int
+	err error
+}
+
+func (w *limitWriter) Write(p []byte) (int, error) {
+	k := min(len(p), w.n-w.buf.Len())
+	w.buf.Write(p[:k])
+	if k < len(p) {
+		return k, w.err
+	}
+	return k, nil
+}
+
+func TestWriteTo(t *testing.T) {
+	r := rand.New(rand.NewPCG(43, 44))
+	var all, want []byte
+	for _, n := range []int{5000, 0, 3 << 20, 1} {
+		data := sampleData(r, n)
+		want = append(want, data...)
+		all = append(all, gzipBytes(t, data, 6)...)
+	}
+	raw := flateBytes(t, want, 6)
+	open := map[string]func() io.Reader{
+		"Reader": func() io.Reader {
+			z, err := NewReader(iotest.HalfReader(bytes.NewReader(all)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return z
+		},
+		"InflateReader": func() io.Reader { return NewInflateReader(iotest.HalfReader(bytes.NewReader(raw))) },
+	}
+	// WriteTo writes what is left after earlier reads
+	for name, o := range open {
+		for _, pre := range []int{0, 1, 777, 2 << 20} {
+			z := o()
+			head := make([]byte, pre)
+			if _, err := io.ReadFull(z, head); err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			n, err := z.(io.WriterTo).WriteTo(&buf)
+			if err != nil || n != int64(buf.Len()) || !bytes.Equal(append(head, buf.Bytes()...), want) {
+				t.Fatalf("%s after %d bytes: wrote %d (%d), %v", name, pre, buf.Len(), n, err)
+			}
+			if k, err := z.Read(make([]byte, 1)); k != 0 || err != io.EOF {
+				t.Fatalf("%s: read after WriteTo: %d, %v", name, k, err)
+			}
+		}
+	}
+
+	// errors come after the same bytes as from Read
+	full := gzipBytes(t, sampleData(r, 2<<20), 6)
+	bad := append([]byte(nil), full...)
+	bad[len(bad)-6] ^= 1 // CRC-32 in the trailer
+	sentinel := errors.New("disk error")
+	for name, src := range map[string]func() io.Reader{
+		"truncated": func() io.Reader { return bytes.NewReader(full[:len(full)/2]) },
+		"checksum":  func() io.Reader { return bytes.NewReader(bad) },
+		"source": func() io.Reader {
+			return io.MultiReader(bytes.NewReader(full[:len(full)/2]), iotest.ErrReader(sentinel))
+		},
+	} {
+		z, _ := NewReader(src())
+		got, rerr := readWith(z, 4096)
+		z, _ = NewReader(src())
+		var buf bytes.Buffer
+		n, err := z.WriteTo(&buf)
+		if err == nil || err != rerr || n != int64(buf.Len()) || !bytes.Equal(buf.Bytes(), got) {
+			t.Fatalf("%s: wrote %d (%d), %v; Read gave %d, %v", name, buf.Len(), n, err, len(got), rerr)
+		}
+	}
+
+	// a failed write leaves the rest of the stream to read
+	data := sampleData(r, 3<<20)
+	src := gzipBytes(t, data, 6)
+	for _, w := range []*limitWriter{{n: 1000, err: sentinel}, {n: 1<<20 + 5}} {
+		z, _ := NewReader(bytes.NewReader(src))
+		n, err := z.WriteTo(w)
+		werr := w.err
+		if werr == nil {
+			werr = io.ErrShortWrite
+		}
+		if err != werr || n != int64(w.n) {
+			t.Fatalf("writer that takes %d bytes: wrote %d, %v", w.n, n, err)
+		}
+		rest, err := readWith(z, 5000)
+		if err != nil || !bytes.Equal(append(w.buf.Bytes(), rest...), data) {
+			t.Fatalf("writer that takes %d bytes: read after WriteTo: %v", w.n, err)
+		}
+		z.Close()
+		if _, err := z.WriteTo(io.Discard); err == nil {
+			t.Fatal("WriteTo after Close: no error")
+		}
+	}
+}
+
 func FuzzInflateReader(f *testing.F) {
 	r := rand.New(rand.NewPCG(41, 42))
 	for _, lv := range []int{flate.NoCompression, 1, 6, 9, flate.HuffmanOnly} {
@@ -611,6 +728,15 @@ func FuzzInflateReader(f *testing.F) {
 			if err == nil && werr != nil {
 				t.Fatalf("%d-byte reads: accepted input compress/flate rejects: %v", rs, werr)
 			}
+		}
+		z.Reset(bytes.NewReader(b))
+		var buf bytes.Buffer
+		_, err := z.WriteTo(&buf)
+		if err == nil && werr == nil && !bytes.Equal(buf.Bytes(), want) {
+			t.Fatal("WriteTo: output differs from compress/flate")
+		}
+		if err == nil && werr != nil {
+			t.Fatalf("WriteTo: accepted input compress/flate rejects: %v", werr)
 		}
 		if werr != nil {
 			return
