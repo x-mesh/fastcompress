@@ -257,6 +257,26 @@ func TestEncodeTableSize(t *testing.T) {
 	}
 }
 
+// resetTable fills a table of each size with the entry that is out of every
+// window, also a table that held other entries.
+func TestResetTable(t *testing.T) {
+	var tab []uint64
+	for _, log := range []uint{17, 0, 1, 2, 3, 10, 13, 15, 17, 5} {
+		for i := range tab {
+			tab[i] = uint64(i)<<32 | 7
+		}
+		tab = resetTable(tab, log)
+		if len(tab) != 1<<log {
+			t.Fatalf("log %d: %d entries", log, len(tab))
+		}
+		for i, x := range tab {
+			if x != 0xc0000000 {
+				t.Fatalf("log %d: entry %d is %#x", log, i, x)
+			}
+		}
+	}
+}
+
 // The second pipelined frame of an encoder uses the blocks of the first.
 func TestPipelinedKeepsBlocks(t *testing.T) {
 	if runtime.GOMAXPROCS(0) < 2 {
