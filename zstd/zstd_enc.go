@@ -179,9 +179,12 @@ func resetTable(t []uint64, log uint) []uint64 {
 		t = make([]uint64, 1<<log)
 	}
 	t = t[:1<<log]
-	// an entry at position -1<<30 is out of every window
-	for i := range t {
-		t[i] = 0xc0000000 // int32(-1 << 30)
+	// An entry at position -1<<30 is out of every window. Each copy
+	// doubles the filled part: a loop that stored one entry at a time was
+	// the largest fixed cost of a frame of a few KB.
+	t[0] = 0xc0000000 // int32(-1 << 30)
+	for n := 1; n < len(t); n *= 2 {
+		copy(t[n:], t[:n])
 	}
 	return t
 }
