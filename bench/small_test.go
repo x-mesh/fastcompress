@@ -32,7 +32,9 @@ func BenchmarkSmallStreams(b *testing.B) {
 			continue
 		}
 		piece := func(i int) []byte {
-			o := i * n % (len(raw) - n)
+			// whole pieces in turn: an offset modulo len(raw)-n gave the same
+			// piece each time for a file of 2*n bytes
+			o := i % (len(raw) / n) * n
 			return raw[o : o+n]
 		}
 		run := func(name string, level int, encode func(src []byte)) {
