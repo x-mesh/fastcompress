@@ -328,6 +328,38 @@ func TestTableReuse(t *testing.T) {
 	}
 }
 
+// After restart, an old entry or the 0 of a cleared table is more than a
+// window before every position of the new stream, so the distance check of a
+// candidate rejects it.
+func TestRestartMovesPastWindow(t *testing.T) {
+	check := func(name string, b *posBase, entry int) {
+		t.Helper()
+		// the newest old entry seen from position 0 is the nearest pair
+		if c := entry - b.base; uint(0-c-1) < windowSize {
+			t.Errorf("%s: entry %d with base %d is in the window of position 0", name, entry, b.base)
+		}
+	}
+	var b posBase
+	if !b.restart() {
+		t.Fatal("first restart: no clear")
+	}
+	check("cleared table", &b, 0)
+	for _, n := range []int{0, 1, 8 << 10, 1 << 20} {
+		last := b.base + n - 1
+		b.cover(n)
+		if b.restart() {
+			t.Fatalf("restart after %d bytes: clear", n)
+		}
+		check("stream before", &b, last)
+		check("cleared table", &b, 0)
+	}
+	b.base, b.hi = maxBase-windowSize-10, 20
+	if !b.restart() {
+		t.Fatal("restart near maxBase: no clear")
+	}
+	check("cleared table", &b, 0)
+}
+
 // validEntry returns a table entry of m that is a position, if one exists.
 func validEntry(m matcher) (int, bool) {
 	var tables [][]int32
