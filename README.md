@@ -416,7 +416,7 @@ The zstd code of klauspost also has BMI2 assembly on amd64 and sequence assembly
 - On amd64 with BMI2, an assembly function does the steps of the fast loop. It keeps all its state in registers. In the compiled Go loop, each shift count must go into CX, and some values come from the stack again in each step. With `GOAMD64=v3` alone, the Go loop was 8-11% faster. The runtime cannot preempt assembly, so one call stops after about 64 KB of output. At the slowest rate that we measured, 2.9 ns for each byte of output, one call takes about 0.2 ms.
 - On arm64, an assembly function computes CRC-32 with `PMULL` carry-less multiplies. It folds eight 128-bit lanes in parallel. This is 45 GB/s, and `hash/crc32` is 8.4 GB/s.
 - Above 1 MB, `Gunzip` computes the CRC-32 on a second goroutine. The decoder gives it the output in steps of 1 MB or more, because each step can wake the goroutine.
-- `Reader` and `InflateReader` decode approximately the quantity of data that a `Read` asks for, but not less than 4 KB. Each subsequent step decodes two times more data, to a maximum of 1 MB. Thus, a program that reads only the start of each stream decodes little more than it reads. When each step decoded up to 1 MB, a read of the first 8,000 bytes of 65,536 streams took 18.5 s on the Xeon. Now `Reader` takes 0.27 s. On the Xeon, `io.ReadAll` of 256 KB streams took 13-26% longer than with 1 MB steps, but only with GC on and `GOMAXPROCS` above 1.
+- `Reader` and `InflateReader` decode approximately the quantity of data that a `Read` asks for, but not less than 4 KB. Each subsequent step decodes two times more data, to a maximum of 1 MB. Thus, a program that reads only the start of each stream decodes little more than it reads. When each step decoded up to 1 MB, a read of the first 8,000 bytes of 65,536 streams took 18.5 s on the Xeon. Now `Reader` takes 0.27 s. On the Xeon, `io.ReadAll` of 256 KB streams took 13-26% longer than with 1 MB steps when the heap was 4 MB and a GC cycle ran for each 3 streams. With 64 MB of live heap, the difference was 4%.
 
 ![compress/gzip decodes and computes CRC-32 on one goroutine. Above 1 MB, Gunzip computes CRC-32 on a second goroutine while the decoder continues.](docs/why-fast/gunzip-crc.svg)
 
@@ -477,7 +477,7 @@ To compare a directory of `.gz` files with `compress/gzip`, set `FASTCOMPRESS_CO
 FASTCOMPRESS_CORPUS=/path/to/gz-files go test ./gzip
 ```
 
-To profile one file, set `FASTCOMPRESS_BENCH` and run `BenchmarkReader` or `BenchmarkGunzip` in `./gzip`. To profile compression of one uncompressed file, set `FASTCOMPRESS_RAW` and run `BenchmarkGzip`.
+To profile one file, set `FASTCOMPRESS_BENCH` and run `BenchmarkReader`, `BenchmarkReaderCopy` or `BenchmarkGunzip` in `./gzip`. To profile compression of one uncompressed file, set `FASTCOMPRESS_RAW` and run `BenchmarkGzip`.
 
 For zstd:
 

@@ -385,6 +385,35 @@ func BenchmarkReader(b *testing.B) {
 	}
 }
 
+// FASTCOMPRESS_BENCH names one .gz file to copy to the null device with
+// io.Copy, which calls WriteTo. The file as destination counts the write
+// calls, which io.Discard does not make.
+func BenchmarkReaderCopy(b *testing.B) {
+	f := os.Getenv("FASTCOMPRESS_BENCH")
+	if f == "" {
+		b.Skip("FASTCOMPRESS_BENCH not set")
+	}
+	src, err := os.ReadFile(f)
+	if err != nil {
+		b.Fatal(err)
+	}
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer null.Close()
+	b.SetBytes(int64(len(stdGunzip(b, src))))
+	for b.Loop() {
+		z, err := NewReader(bufio.NewReaderSize(bytes.NewReader(src), 1<<20))
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := io.Copy(null, z); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestReaderResetAndClose(t *testing.T) {
 	r := rand.New(rand.NewPCG(15, 16))
 	var z *Reader

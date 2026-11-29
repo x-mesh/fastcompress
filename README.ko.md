@@ -415,7 +415,7 @@ klauspost의 zstd 코드도 amd64에는 BMI2 어셈블리, arm64에는 시퀀스
 - BMI2가 있는 amd64에서는 어셈블리 함수가 빠른 루프의 단계를 실행하며, 모든 상태를 레지스터에 둡니다. 컴파일된 Go 루프에서는 시프트 수가 모두 CX를 거쳐야 하고, 일부 값을 단계마다 스택에서 다시 읽습니다. `GOAMD64=v3`만 켰을 때 Go 루프는 8-11% 빨라졌습니다. 런타임은 어셈블리를 선점할 수 없으므로, 호출 한 번은 출력이 약 64 KB가 되면 멈춥니다. 측정한 가장 느린 속도인 출력 바이트당 2.9 ns에서 호출 한 번은 약 0.2 ms가 걸립니다.
 - arm64에서는 어셈블리 함수가 `PMULL` carry-less 곱셈으로 CRC-32를 계산합니다. 128비트 레인 8개를 병렬로 접으며, 속도는 45 GB/s로 `hash/crc32`의 8.4 GB/s보다 빠릅니다.
 - 1 MB를 넘으면 `Gunzip`은 CRC-32를 두 번째 goroutine에서 계산합니다. 넘길 때마다 goroutine을 깨울 수 있으므로, 해제기는 출력을 1 MB 이상씩 넘깁니다.
-- `Reader`와 `InflateReader`는 `Read`가 요청한 양과 비슷한 만큼만 해제하되, 적어도 4 KB를 해제합니다. 그다음부터는 해제하는 양을 두 배씩 늘려 최대 1 MB까지 해제합니다. 그래서 스트림마다 앞부분만 읽는 프로그램은 읽는 양보다 조금 더 해제하는 데 그칩니다. 매번 최대 1 MB를 해제하던 때에는 Xeon에서 스트림 65,536개의 처음 8,000바이트를 읽는 데 18.5초가 걸렸고, 지금 `Reader`로는 0.27초가 걸립니다. 다만 Xeon에서 256 KB 스트림을 `io.ReadAll`로 끝까지 읽는 시간은 1 MB씩 해제할 때보다 13-26% 길었는데, 이 차이는 GC가 켜져 있고 `GOMAXPROCS`가 1보다 클 때만 나타났습니다.
+- `Reader`와 `InflateReader`는 `Read`가 요청한 양과 비슷한 만큼만 해제하되, 적어도 4 KB를 해제합니다. 그다음부터는 해제하는 양을 두 배씩 늘려 최대 1 MB까지 해제합니다. 그래서 스트림마다 앞부분만 읽는 프로그램은 읽는 양보다 조금 더 해제하는 데 그칩니다. 매번 최대 1 MB를 해제하던 때에는 Xeon에서 스트림 65,536개의 처음 8,000바이트를 읽는 데 18.5초가 걸렸고, 지금 `Reader`로는 0.27초가 걸립니다. 다만 Xeon에서 256 KB 스트림을 `io.ReadAll`로 끝까지 읽는 시간은, 힙이 4 MB라서 GC가 스트림 3개마다 돌 때 1 MB씩 해제하는 경우보다 13-26% 길었습니다. 살아 있는 힙이 64 MB일 때는 차이가 4%였습니다.
 
 ![compress/gzip은 해제와 CRC-32 계산을 goroutine 하나에서 하고, 1 MB를 넘으면 Gunzip은 해제를 계속하는 동안 두 번째 goroutine에서 CRC-32를 계산합니다.](docs/why-fast/gunzip-crc.svg)
 
@@ -476,7 +476,7 @@ go test -run '^$' -fuzz FuzzWriter -fuzztime 60s ./gzip
 FASTCOMPRESS_CORPUS=/path/to/gz-files go test ./gzip
 ```
 
-파일 하나를 프로파일링하려면 `FASTCOMPRESS_BENCH`를 설정하고 `./gzip`에서 `BenchmarkReader`나 `BenchmarkGunzip`을 실행하세요. 압축하지 않은 파일 하나의 압축을 프로파일링하려면 `FASTCOMPRESS_RAW`를 설정하고 `BenchmarkGzip`을 실행하세요.
+파일 하나를 프로파일링하려면 `FASTCOMPRESS_BENCH`를 설정하고 `./gzip`에서 `BenchmarkReader`, `BenchmarkReaderCopy`, `BenchmarkGunzip` 중 하나를 실행하세요. 압축하지 않은 파일 하나의 압축을 프로파일링하려면 `FASTCOMPRESS_RAW`를 설정하고 `BenchmarkGzip`을 실행하세요.
 
 zstd:
 
