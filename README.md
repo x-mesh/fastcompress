@@ -243,16 +243,16 @@ The table shows the median time of 5 runs in milliseconds, and the output size i
 
 In Go 1.27, `compress/gzip` gives the same sizes as klauspost.
 
-For small inputs, the table shows the time of one `Gzip` call in microseconds, and of one klauspost `Writer` that is reset for each input. The inputs are parts of the log. The value is the lowest median of 5 runs.
+For small inputs, the table shows the time in microseconds of one `Gzip` call, of one fastcompress `Writer` and of one klauspost `Writer`. Each `Writer` is reset for each input. Each input is the next part of a 100 MB synthetic log, because the CPU learns an input that a benchmark compresses again. The values are medians of 5 runs on the Xeon with v0.7.1.
 
-| Input | Level | klauspost v1.20.3 | fastcompress |
-|---|---|---|---|
-| 1 KB | 1 | 10.3 | 9.7 |
-| 8 KB | 1 | 33.0 | 32.6 |
-| 64 KB | 1 | 286 | 298 |
-| 1 KB | 6 | 12.9 | 13.9 |
-| 8 KB | 6 | 63.3 | 77.9 |
-| 64 KB | 6 | 578 | 700 |
+| Input | Level | klauspost v1.20.3 | `Gzip` | `Writer` |
+|---|---|---|---|---|
+| 1 KB | 1 | 19.1 | 16.1 | 14.7 |
+| 8 KB | 1 | 56.1 | 52.3 | 47.7 |
+| 64 KB | 1 | 342 | 342 | 322 |
+| 1 KB | 6 | 22.8 | 22.5 | 21.6 |
+| 8 KB | 6 | 91.3 | 108.9 | 100.0 |
+| 64 KB | 6 | 666 | 748 | 752 |
 
 The 768 KB of hash tables at level 6 is not the cause: on the Xeon, tables 16 times smaller gave the same times. `Gzip` allocates its output for each call, and a `Writer` allocated a new output buffer for each stream. A `Writer` now keeps its buffer after `Reset`, and with 8 KB inputs it takes 9% less time than before. With an output buffer that the caller uses again, `Deflate` at level 6 took about 15% longer than klauspost for 8 KB and 64 KB of the log on the Xeon. Level 6 puts each position of a match into the hash tables, and this is most of the difference: with each second position, as at level 5, fastcompress and klauspost used about the same number of CPU cycles for each byte. Level 6 keeps each position, because the output for Go source files and Go binaries is then smaller by 0.1-0.3% of the input. Inputs of 64 KB or less had one more cost. A new stream does not clear the hash tables, and the entries of the stream before it passed the first of the two checks of a candidate. At the start of a stream, old and new entries mix, and the CPU predicted these branches badly: for 8 KB streams of different data, fastcompress had 616 branch misses for each KB and klauspost 414. Now the first check rejects all old entries, and fastcompress has 422. At level 6 on the Xeon, streams of different log data use 16% fewer CPU cycles at 4 KB, 15% fewer at 16 KB and 7% fewer at 64 KB, and the output is the same.
 
