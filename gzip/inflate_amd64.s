@@ -340,6 +340,9 @@ exit:
 	RET
 
 corrupt:
+	// DI is the output position before the symbol that failed
 	MOVQ ctx+0(FP), AX
 	MOVQ $2, FC_STATUS(AX)
+	SUBQ FC_OUT(AX), DI
+	MOVQ DI, FC_O(AX)
 	RET

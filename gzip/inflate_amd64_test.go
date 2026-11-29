@@ -67,9 +67,8 @@ func sameAsGo(t *testing.T, name string, src []byte) inflateResult {
 	asm, gol := inflateBoth(t, src)
 	same := bytes.Equal(asm.out, gol.out) && asm.used == gol.used
 	if asm.err != nil {
-		// the assembly hands back its output every fastChunk, so before an
-		// error it can return more of it
-		same = bytes.HasPrefix(asm.out, gol.out)
+		// both loops return the output before the symbol that failed
+		same = bytes.Equal(asm.out, gol.out)
 	}
 	if !errors.Is(asm.err, gol.err) || !same {
 		t.Fatalf("%s: assembly %d bytes, used %d, %v; Go %d bytes, used %d, %v",

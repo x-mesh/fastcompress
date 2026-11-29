@@ -341,15 +341,13 @@ func FuzzReader(f *testing.F) {
 		if err == nil && werr != nil && werr != io.EOF {
 			t.Fatalf("accepted input compress/gzip rejects: %v", werr)
 		}
-		// WriteTo decodes in steps of up to 1 MB
-		if z, err := NewReader(bytes.NewReader(b)); err == nil {
+		// WriteTo decodes in steps of up to 1 MB. It gives the bytes and the
+		// error of Read, also for input that fails.
+		if z, zerr := NewReader(bytes.NewReader(b)); zerr == nil {
 			var buf bytes.Buffer
-			_, err = z.WriteTo(&buf)
-			if err == nil && werr == nil && !bytes.Equal(buf.Bytes(), want) {
-				t.Fatal("WriteTo: output differs from compress/gzip")
-			}
-			if err == nil && werr != nil && werr != io.EOF {
-				t.Fatalf("WriteTo: accepted input compress/gzip rejects: %v", werr)
+			_, zerr = z.WriteTo(&buf)
+			if zerr != err || !bytes.Equal(buf.Bytes(), got) {
+				t.Fatalf("WriteTo and Read disagree: %v, %d bytes vs %v, %d bytes", zerr, buf.Len(), err, len(got))
 			}
 		}
 	})
@@ -697,10 +695,18 @@ func TestWriteTo(t *testing.T) {
 	full := gzipBytes(t, sampleData(r, 2<<20), 6)
 	bad := append([]byte(nil), full...)
 	bad[len(bad)-6] ^= 1 // CRC-32 in the trailer
+	// a block with reserved type 3 at a byte boundary in the middle: the
+	// decoder returns the bytes before it, whatever the size of its steps
+	var flushed bytes.Buffer
+	fw, _ := gzip.NewWriterLevel(&flushed, 6)
+	fw.Write(sampleData(r, 300000))
+	fw.Flush()
+	broken := append(flushed.Bytes(), 0x07)
 	sentinel := errors.New("disk error")
 	for name, src := range map[string]func() io.Reader{
 		"truncated": func() io.Reader { return bytes.NewReader(full[:len(full)/2]) },
 		"checksum":  func() io.Reader { return bytes.NewReader(bad) },
+		"corrupt":   func() io.Reader { return bytes.NewReader(broken) },
 		"source": func() io.Reader {
 			return io.MultiReader(bytes.NewReader(full[:len(full)/2]), iotest.ErrReader(sentinel))
 		},
@@ -737,6 +743,83 @@ func TestWriteTo(t *testing.T) {
 			t.Fatal("WriteTo after Close: no error")
 		}
 	}
+
+	// a Write count that is not in 0..len(p) panics
+	for name, o := range open {
+		for _, n := range []int{-1, 1 << 30} {
+			func() {
+				defer func() {
+					if recover() == nil {
+						t.Errorf("%s, Write count %d: no panic", name, n)
+					}
+				}()
+				o().(io.WriterTo).WriteTo(countWriter(n))
+			}()
+		}
+	}
+}
+
+// countWriter returns its value as the count of each Write.
+type countWriter int
+
+func (w countWriter) Write(p []byte) (int, error) { return int(w), nil }
+
+// corruptAfter returns a raw DEFLATE stream of n literals in a fixed block,
+// then a match at a distance past the start of the output, then padding so
+// that the fast loop decodes the match.
+func corruptAfter(n int) []byte {
+	var out []byte
+	var acc uint64
+	var nb uint
+	put := func(v uint64, bits uint) {
+		acc |= v << nb
+		for nb += bits; nb >= 8; nb -= 8 {
+			out = append(out, byte(acc))
+			acc >>= 8
+		}
+	}
+	// Huffman codes go in from their high bit
+	code := func(c uint64, bits uint) {
+		for i := int(bits) - 1; i >= 0; i-- {
+			put(c>>uint(i)&1, 1)
+		}
+	}
+	put(1, 1) // final
+	put(1, 2) // fixed codes
+	for range n {
+		code(0x30+'a', 8)
+	}
+	code(1, 7)       // length 3
+	code(29, 5)      // distance 24577 and up
+	put(1<<13-1, 13) // its extra bits: 32768
+	put(0, 7)
+	return append(out, make([]byte, 64)...)
+}
+
+// Corrupt data in a Huffman block returns the bytes before it, whatever the
+// size of the decoder's steps: Read, WriteTo and Inflate give the same bytes.
+func TestCorruptKeepsOutput(t *testing.T) {
+	for _, n := range []int{0, 1, 5000, 30000} {
+		src := corruptAfter(n)
+		want := bytes.Repeat([]byte{'a'}, n)
+		if std, err := io.ReadAll(flate.NewReader(bytes.NewReader(src))); err == nil || !bytes.Equal(std, want) {
+			t.Fatalf("%d literals: compress/flate gives %d bytes, %v", n, len(std), err)
+		}
+		out, _, err := Inflate(nil, src)
+		if err != ErrCorrupt || !bytes.Equal(out, want) {
+			t.Errorf("%d literals: Inflate gives %d bytes, %v", n, len(out), err)
+		}
+		for _, rs := range []int{1, 777, 1 << 20} {
+			got, err := readWith(NewInflateReader(bytes.NewReader(src)), rs)
+			if err != ErrCorrupt || !bytes.Equal(got, want) {
+				t.Errorf("%d literals, %d-byte reads: %d bytes, %v", n, rs, len(got), err)
+			}
+		}
+		var buf bytes.Buffer
+		if _, err := NewInflateReader(bytes.NewReader(src)).WriteTo(&buf); err != ErrCorrupt || !bytes.Equal(buf.Bytes(), want) {
+			t.Errorf("%d literals: WriteTo gives %d bytes, %v", n, buf.Len(), err)
+		}
+	}
 }
 
 func FuzzInflateReader(f *testing.F) {
@@ -758,14 +841,15 @@ func FuzzInflateReader(f *testing.F) {
 				t.Fatalf("%d-byte reads: accepted input compress/flate rejects: %v", rs, werr)
 			}
 		}
+		// WriteTo gives the bytes and the error of Read, also for input that
+		// fails
+		z.Reset(bytes.NewReader(b))
+		got, rerr := readWith(z, 8000)
 		z.Reset(bytes.NewReader(b))
 		var buf bytes.Buffer
 		_, err := z.WriteTo(&buf)
-		if err == nil && werr == nil && !bytes.Equal(buf.Bytes(), want) {
-			t.Fatal("WriteTo: output differs from compress/flate")
-		}
-		if err == nil && werr != nil {
-			t.Fatalf("WriteTo: accepted input compress/flate rejects: %v", werr)
+		if err != rerr || !bytes.Equal(buf.Bytes(), got) {
+			t.Fatalf("WriteTo and Read disagree: %v, %d bytes vs %v, %d bytes", err, buf.Len(), rerr, len(got))
 		}
 		if werr != nil {
 			return

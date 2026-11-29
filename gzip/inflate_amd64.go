@@ -84,6 +84,8 @@ func (d *decoder) fastAsm(lt, dt []uint32, lmask, dmask uint64) (done bool, err 
 	}
 	inflateFastBMI2(&ctx)
 	if ctx.status == fastCorrupt {
+		// the output before the symbol that failed is valid
+		d.out = d.out[:ctx.o]
 		return false, ErrCorrupt
 	}
 	d.ip, d.hold, d.bits = ctx.ip, ctx.hold, uint(ctx.bits)
