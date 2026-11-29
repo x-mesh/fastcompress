@@ -87,6 +87,17 @@ func TestWriterFlush(t *testing.T) {
 	}
 }
 
+// A Writer that starts a new stream keeps its output buffer: a new buffer for
+// each stream cost two allocations and their page faults.
+func TestResetKeepsOutput(t *testing.T) {
+	c := &compressor{}
+	c.e.bw.out = make([]byte, 5, 100)
+	c.reset(DefaultCompression)
+	if out := c.e.bw.out; len(out) != 0 || cap(out) != 100 {
+		t.Fatalf("after reset: len %d, cap %d; want 0 and 100", len(out), cap(out))
+	}
+}
+
 func TestWriterReset(t *testing.T) {
 	r := rand.New(rand.NewPCG(25, 26))
 	a, b := sampleData(r, 1<<20), sampleData(r, 700000)

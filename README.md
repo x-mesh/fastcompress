@@ -254,7 +254,7 @@ For small inputs, the table shows the time of one `Gzip` call in microseconds, a
 | 8 KB | 6 | 63.3 | 77.9 |
 | 64 KB | 6 | 578 | 700 |
 
-At level 6, the hash tables of fastcompress have 768 KB, and small inputs use them less efficiently.
+The 768 KB of hash tables at level 6 is not the cause: on the Xeon, tables 16 times smaller gave the same times. `Gzip` allocates its output for each call, and a `Writer` allocated a new output buffer for each stream. A `Writer` now keeps its buffer after `Reset`, and with 8 KB inputs it takes 9% less time than before. With an output buffer that the caller uses again, `Deflate` at level 6 took 13% longer than klauspost for 8 KB and 14% longer for 64 KB. The cause of this difference is not known.
 
 On arm64, we used the Apple M1 Pro with macOS 27 and Go 1.27.3, and the files of the gzip decompression table. Each value is the median of 5 runs. At levels 1, 6 and 9, fastcompress needs 8-32% less time than klauspost. On 10 goroutines, `GzipConcurrent` needs 6.2-7.4 times less time than `Gzip`. A `Writer` that gets all the data in one `Write` needs up to 4% more time than `Gzip`.
 
