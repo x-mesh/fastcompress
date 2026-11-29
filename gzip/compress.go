@@ -104,7 +104,8 @@ func getCompressor(level int) *compressor {
 
 func (c *compressor) reset(level int) {
 	c.level = level
-	c.e.bw = bitWriter{}
+	// a Writer keeps its output buffer from one stream to the next
+	c.e.bw = bitWriter{out: c.e.bw.out[:0]}
 	c.m = nil
 	switch {
 	case level >= 7:
