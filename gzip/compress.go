@@ -57,16 +57,24 @@ func (b *posBase) cover(end int) {
 // restart prepares the tables for a new stream. Moving base past every
 // entry makes them all invalid without clearing the tables, which took most
 // of the time for inputs of a few KB. It reports true when base got too
-// large and the tables must be cleared instead. base starts at 1, so that
-// the 0 entries of a cleared table are not position 0: the output of a
-// stream does not depend on what the tables held before.
+// large and the tables must be cleared instead. The 0 entries of a cleared
+// table are not position 0: the output of a stream does not depend on what
+// the tables held before.
+//
+// base moves windowSize further than the entries need, and starts above
+// windowSize. Every old entry is then more than a window before position 0,
+// and the distance check of a candidate rejects it. With base just past the
+// entries, the entries of the stream before passed that check and failed
+// the next one, the check for a position below 0. At the start of a stream,
+// where old and new entries mix, the two branches were hard to predict: 8 KB
+// streams had 616 branch misses for each KB at level 6 instead of 422.
 func (b *posBase) restart() (clear bool) {
-	if b.base > 0 && b.base+b.hi < maxBase {
-		b.base += b.hi
+	if b.base > 0 && b.base+b.hi+windowSize < maxBase {
+		b.base += b.hi + windowSize
 		b.hi = 0
 		return false
 	}
-	b.base, b.hi = 1, 0
+	b.base, b.hi = windowSize+1, 0
 	return true
 }
 
