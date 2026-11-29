@@ -51,7 +51,7 @@ func (z *Writer) Reset(w io.Writer, level int) {
 	if e == nil {
 		e = &zenc{}
 	}
-	e.reset(level)
+	e.reset(level, -1)
 	// two windows and a block: sliding the history back copies a window
 	// for each window compressed
 	n := 2*e.window + zstdBlockMax

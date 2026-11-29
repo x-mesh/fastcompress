@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
+	"runtime"
 	"strconv"
 	"testing"
 )
@@ -213,6 +214,82 @@ func FuzzWriter(f *testing.F) {
 			t.Fatalf("%d bytes: %v", len(data), err)
 		}
 	})
+}
+
+// For an input of a known size, the hash tables have no more entries than the
+// next power of two above the size: reset fills every entry.
+func TestEncodeTableSize(t *testing.T) {
+	for _, c := range []struct{ level, size, short, long int }{
+		{1, -1, 1 << 15, 0},
+		{3, -1, 1 << 15, 1 << 17},
+		{1, 0, 1 << minHashLog, 0},
+		{3, 100, 1 << minHashLog, 1 << minHashLog},
+		{1, 4096, 1 << 13, 0},
+		{3, 4096, 1 << 13, 1 << 13},
+		{3, 40000, 1 << 15, 1 << 16},
+		{3, 1 << 20, 1 << 15, 1 << 17},
+	} {
+		var e zenc
+		e.reset(c.level, c.size)
+		if len(e.table) != c.short || (c.long > 0 && len(e.long) != c.long) || (c.long == 0) != (e.longLog == 0) {
+			t.Errorf("level %d, size %d: tables of %d and %d entries, want %d and %d", c.level, c.size, len(e.table), len(e.long), c.short, c.long)
+		}
+	}
+	// an encoder that held small tables gives the same output as a new one
+	r := rand.New(rand.NewPCG(31, 32))
+	big := sampleData(r, 300000)
+	for _, level := range []int{1, 3} {
+		var fresh, used zenc
+		fresh.reset(level, len(big))
+		want := fresh.frame(nil, big)
+		for _, n := range []int{0, 50, 3000, 70000} {
+			small := sampleData(r, n)
+			used.reset(level, len(small))
+			z := used.frame(nil, small)
+			if got, err := Decode(z); err != nil || !bytes.Equal(got, small) {
+				t.Fatalf("level %d, %d bytes: round trip: %v", level, n, err)
+			}
+			used.reset(level, len(big))
+			if got := used.frame(nil, big); !bytes.Equal(got, want) {
+				t.Fatalf("level %d: output after a %d-byte input differs", level, n)
+			}
+		}
+	}
+}
+
+// The second pipelined frame of an encoder uses the blocks of the first.
+func TestPipelinedKeepsBlocks(t *testing.T) {
+	if runtime.GOMAXPROCS(0) < 2 {
+		t.Skip("one CPU: Encode does not use the pipeline")
+	}
+	old := pipeMinSize
+	pipeMinSize = 0
+	defer func() { pipeMinSize = old }()
+	r := rand.New(rand.NewPCG(33, 34))
+	a, b := sampleData(r, 700000), sampleData(r, 500000)
+	for _, level := range []int{1, 3} {
+		var fresh, used zenc
+		fresh.reset(level, len(b))
+		want := fresh.frame(nil, b)
+		used.reset(level, len(a))
+		za := used.frame(nil, a)
+		if got, err := Decode(za); err != nil || !bytes.Equal(got, a) {
+			t.Fatalf("level %d: round trip of the first frame: %v", level, err)
+		}
+		blks := append([]*encBlk(nil), used.blks...)
+		if len(blks) != pipeDepth+2 {
+			t.Fatalf("level %d: %d blocks kept, want %d", level, len(blks), pipeDepth+2)
+		}
+		used.reset(level, len(b))
+		if got := used.frame(nil, b); !bytes.Equal(got, want) {
+			t.Fatalf("level %d: second frame differs from a new encoder", level)
+		}
+		for i, blk := range used.blks {
+			if blk != blks[i] {
+				t.Fatalf("level %d: block %d is new in the second frame", level, i)
+			}
+		}
+	}
 }
 
 // The pipelined encoder writes the same bytes as the serial one.
