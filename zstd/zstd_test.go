@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"math/rand/v2"
 	"os"
@@ -389,7 +390,18 @@ func FuzzReader(f *testing.F) {
 		old := pipeMinSize
 		pipeMinSize = 0
 		got, err := readAllZstd(bytes.NewReader(b), 1000)
+		var buf bytes.Buffer
+		z, zerr := NewReader(bytes.NewReader(b))
+		if zerr == nil {
+			_, zerr = z.WriteTo(&buf)
+			z.Close()
+		} else if zerr == io.EOF {
+			zerr = nil
+		}
 		pipeMinSize = old
+		if zerr != err || !bytes.Equal(buf.Bytes(), got) {
+			t.Fatalf("WriteTo and Read disagree: %v, %d bytes vs %v, %d bytes", zerr, buf.Len(), err, len(got))
+		}
 		if werr == nil && err == nil {
 			if !bytes.Equal(got, want) {
 				t.Fatalf("Reader and Decode disagree: %d vs %d bytes", len(got), len(want))
@@ -479,6 +491,121 @@ func TestReaderResetMidStream(t *testing.T) {
 }
 
 // readWith reads r to the end through a buffer of n bytes.
+var _ io.WriterTo = (*Reader)(nil)
+
+// limitWriter takes n bytes, then returns err, or makes a short write if err
+// is nil.
+type limitWriter struct {
+	buf bytes.Buffer
+	n   int
+	err error
+}
+
+func (w *limitWriter) Write(p []byte) (int, error) {
+	k := min(len(p), w.n-w.buf.Len())
+	w.buf.Write(p[:k])
+	if k < len(p) {
+		return k, w.err
+	}
+	return k, nil
+}
+
+func TestReaderWriteTo(t *testing.T) {
+	forEachPipeline(t, func(t *testing.T) {
+		var text zstdVector
+		for _, v := range zstdVectors(t) {
+			if v.name == "text.l3.zst" {
+				text = v
+			}
+			// WriteTo writes what is left after earlier reads
+			for _, pre := range []int{0, 1, 5000} {
+				z, err := NewReader(iotest.HalfReader(bytes.NewReader(v.src)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				head := make([]byte, pre)
+				k, _ := io.ReadFull(z, head)
+				var buf bytes.Buffer
+				n, err := z.WriteTo(&buf)
+				if err != nil || n != int64(buf.Len()) || sha256Hex(append(head[:k], buf.Bytes()...)) != v.sum {
+					t.Errorf("%s after %d bytes: wrote %d (%d), %v", v.name, k, buf.Len(), n, err)
+				}
+				if k, err := z.Read(make([]byte, 1)); k != 0 || err != io.EOF {
+					t.Errorf("%s: read after WriteTo: %d, %v", v.name, k, err)
+				}
+				z.Close()
+			}
+		}
+		if text.src == nil {
+			t.Fatal("text.l3.zst missing")
+		}
+		full, _ := Decode(text.src)
+
+		// errors come after the same bytes as from Read
+		bad := append(append([]byte(nil), text.src...), 1, 2, 3, 4)
+		for name, src := range map[string][]byte{"truncated": text.src[:len(text.src)/2], "trailing garbage": bad} {
+			got, rerr := readAllZstd(bytes.NewReader(src), 4096)
+			z, err := NewReader(bytes.NewReader(src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			n, err := z.WriteTo(&buf)
+			if err == nil || err != rerr || n != int64(buf.Len()) || !bytes.Equal(buf.Bytes(), got) {
+				t.Errorf("%s: wrote %d (%d), %v; Read gave %d, %v", name, buf.Len(), n, err, len(got), rerr)
+			}
+			z.Close()
+		}
+
+		// a failed write leaves the rest of the stream to read
+		sentinel := errors.New("disk error")
+		for _, w := range []*limitWriter{{n: 1000, err: sentinel}, {n: len(full) / 2}} {
+			z, err := NewReader(bytes.NewReader(text.src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, err := z.WriteTo(w)
+			werr := w.err
+			if werr == nil {
+				werr = io.ErrShortWrite
+			}
+			if err != werr || n != int64(w.n) {
+				t.Fatalf("writer that takes %d bytes: wrote %d, %v", w.n, n, err)
+			}
+			rest, err := readWith(z, 5000)
+			if err != nil || !bytes.Equal(append(w.buf.Bytes(), rest...), full) {
+				t.Fatalf("writer that takes %d bytes: read after WriteTo: %v", w.n, err)
+			}
+			z.Close()
+			if _, err := z.WriteTo(io.Discard); err == nil {
+				t.Fatal("WriteTo after Close: no error")
+			}
+		}
+
+		// a Write count that is not in 0..len(p) panics
+		for _, n := range []int{-1, 1 << 30} {
+			z, err := NewReader(bytes.NewReader(text.src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			func() {
+				defer func() {
+					if recover() == nil {
+						t.Errorf("Write count %d: no panic", n)
+					}
+				}()
+				z.WriteTo(countWriter(n))
+			}()
+			z.Close()
+		}
+	})
+}
+
+// countWriter returns its value as the count of each Write.
+type countWriter int
+
+func (w countWriter) Write(p []byte) (int, error) { return int(w), nil }
+
 func readWith(r io.Reader, n int) ([]byte, error) {
 	var out []byte
 	buf := make([]byte, n)

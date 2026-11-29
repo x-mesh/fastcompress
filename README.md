@@ -138,7 +138,7 @@ A concurrent `Writer` holds up to two chunks of input and output for each gorout
 text, err := zstd.Decode(compressed)
 ```
 
-`zstd.Reader` reads a zstd stream. `NewReader`, `Read`, `Reset` and `Close` work like the methods of `gzip.Reader`:
+`zstd.Reader` reads a zstd stream. `NewReader`, `Read`, `WriteTo`, `Reset` and `Close` work like the methods of `gzip.Reader`, but `WriteTo` writes one block of a maximum of 128 KB at a time:
 
 ```go
 z, err := zstd.NewReader(file)

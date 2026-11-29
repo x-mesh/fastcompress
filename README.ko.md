@@ -138,7 +138,7 @@ z.SetConcurrency(runtime.GOMAXPROCS(0)) // before the first Write
 text, err := zstd.Decode(compressed)
 ```
 
-`zstd.Reader`는 zstd 스트림을 읽습니다. `NewReader`, `Read`, `Reset`, `Close`는 `gzip.Reader`의 메서드처럼 동작합니다.
+`zstd.Reader`는 zstd 스트림을 읽습니다. `NewReader`, `Read`, `WriteTo`, `Reset`, `Close`는 `gzip.Reader`의 메서드처럼 동작합니다. 다만 `WriteTo`는 블록 하나씩, 최대 128 KB씩 씁니다.
 
 ```go
 z, err := zstd.NewReader(file)
