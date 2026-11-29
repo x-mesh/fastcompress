@@ -138,6 +138,7 @@ func (d *decoder) fast(lt, dt []uint32, lmask, dmask uint64) (done bool, err err
 		bits -= uint(e)
 		if e&(opBase<<8) == 0 {
 			if e&(opInvalid<<8) != 0 {
+				d.out = d.out[:o]
 				return false, ErrCorrupt
 			}
 			e = entryAt(dtp, uint64(entryVal(e))+hold&(1<<(entryOp(e)&15)-1))
@@ -145,6 +146,7 @@ func (d *decoder) fast(lt, dt []uint32, lmask, dmask uint64) (done bool, err err
 			hold >>= e & 63
 			bits -= uint(e)
 			if e&(opBase<<8) == 0 {
+				d.out = d.out[:o]
 				return false, ErrCorrupt
 			}
 		}
@@ -167,6 +169,7 @@ func (d *decoder) fast(lt, dt []uint32, lmask, dmask uint64) (done bool, err err
 			bits -= uint(e)
 
 			if dist > o-base {
+				d.out = d.out[:o]
 				return false, ErrCorrupt
 			}
 			s := o - dist
@@ -234,6 +237,7 @@ func (d *decoder) fast(lt, dt []uint32, lmask, dmask uint64) (done bool, err err
 			done = true
 			break
 		}
+		d.out = d.out[:o]
 		return false, ErrCorrupt
 	}
 
