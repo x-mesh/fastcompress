@@ -254,7 +254,28 @@ For small inputs, the table shows the time of one `Gzip` call in microseconds, a
 | 8 KB | 6 | 63.3 | 77.9 |
 | 64 KB | 6 | 578 | 700 |
 
-The 768 KB of hash tables at level 6 is not the cause: on the Xeon, tables 16 times smaller gave the same times. `Gzip` allocates its output for each call, and a `Writer` allocated a new output buffer for each stream. A `Writer` now keeps its buffer after `Reset`, and with 8 KB inputs it takes 9% less time than before. With an output buffer that the caller uses again, `Deflate` at level 6 takes about 15% longer than klauspost for 8 KB and 64 KB of the log. Level 6 puts each position of a match into the hash tables, and this is most of the difference: with each second position, as at level 5, fastcompress and klauspost used about the same number of CPU cycles for each byte. Level 6 keeps each position, because the output for Go source files and Go binaries is then smaller by 0.1-0.3% of the input. Inputs of 64 KB or less had one more cost. A new stream does not clear the hash tables, and the entries of the stream before it passed the first of the two checks of a candidate. At the start of a stream, old and new entries mix, and the CPU predicted these branches badly: for 8 KB streams of different data, fastcompress had 616 branch misses for each KB and klauspost 414. Now the first check rejects all old entries, and fastcompress has 422. At level 6 on the Xeon, streams of different log data use 16% fewer CPU cycles at 4 KB, 15% fewer at 16 KB and 7% fewer at 64 KB, and the output is the same.
+The 768 KB of hash tables at level 6 is not the cause: on the Xeon, tables 16 times smaller gave the same times. `Gzip` allocates its output for each call, and a `Writer` allocated a new output buffer for each stream. A `Writer` now keeps its buffer after `Reset`, and with 8 KB inputs it takes 9% less time than before. With an output buffer that the caller uses again, `Deflate` at level 6 took about 15% longer than klauspost for 8 KB and 64 KB of the log on the Xeon. Level 6 puts each position of a match into the hash tables, and this is most of the difference: with each second position, as at level 5, fastcompress and klauspost used about the same number of CPU cycles for each byte. Level 6 keeps each position, because the output for Go source files and Go binaries is then smaller by 0.1-0.3% of the input. Inputs of 64 KB or less had one more cost. A new stream does not clear the hash tables, and the entries of the stream before it passed the first of the two checks of a candidate. At the start of a stream, old and new entries mix, and the CPU predicted these branches badly: for 8 KB streams of different data, fastcompress had 616 branch misses for each KB and klauspost 414. Now the first check rejects all old entries, and fastcompress has 422. At level 6 on the Xeon, streams of different log data use 16% fewer CPU cycles at 4 KB, 15% fewer at 16 KB and 7% fewer at 64 KB, and the output is the same.
+
+The next table is for the Apple M1 Pro with macOS 27 and Go 1.27.4. Each stream gets the next piece of the input, because the CPU learns an input that a benchmark compresses again. `Deflate` writes into an output buffer that the caller uses again, and the klauspost `Writer` is reset for each stream. The table shows the median of 14 runs in nanoseconds for each byte. The binaries are a tar of the Go installation of the Mac. Other programs also ran on the machine.
+
+| Input | Level | Stream | v0.7.0 | v0.7.1 | klauspost v1.20.3 |
+|---|---|---|---|---|---|
+| Log | 1 | 4 KB | 3.69 | 3.11 | 4.83 |
+| Log | 1 | 16 KB | 2.66 | 2.21 | 3.08 |
+| Log | 1 | 64 KB | 2.34 | 2.17 | 2.76 |
+| Log | 1 | 1 MB | 2.19 | 2.16 | 2.74 |
+| Log | 6 | 4 KB | 7.26 | 5.60 | 6.58 |
+| Log | 6 | 16 KB | 6.10 | 5.02 | 5.07 |
+| Log | 6 | 64 KB | 5.51 | 5.13 | 5.26 |
+| Log | 6 | 1 MB | 5.17 | 5.07 | 5.23 |
+| Go binaries | 1 | 4 KB | 5.79 | 5.06 | 8.23 |
+| Go binaries | 1 | 16 KB | 3.88 | 3.31 | 4.82 |
+| Go binaries | 1 | 64 KB | 3.38 | 3.14 | 4.06 |
+| Go binaries | 1 | 1 MB | 3.31 | 3.24 | 4.28 |
+| Go binaries | 6 | 4 KB | 11.93 | 8.23 | 10.71 |
+| Go binaries | 6 | 16 KB | 9.59 | 6.83 | 8.03 |
+| Go binaries | 6 | 64 KB | 8.55 | 7.66 | 8.26 |
+| Go binaries | 6 | 1 MB | 8.01 | 7.99 | 8.76 |
 
 On arm64, we used the Apple M1 Pro with macOS 27 and Go 1.27.3, and the files of the gzip decompression table. Each value is the median of 5 runs. At levels 1, 6 and 9, fastcompress needs 8-32% less time than klauspost. On 10 goroutines, `GzipConcurrent` needs 6.2-7.4 times less time than `Gzip`. A `Writer` that gets all the data in one `Write` needs up to 4% more time than `Gzip`.
 
