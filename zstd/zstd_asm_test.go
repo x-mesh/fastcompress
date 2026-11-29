@@ -364,8 +364,8 @@ func TestEncodeSeqsMatchesGo(t *testing.T) {
 				off: 1 + uint32(r.IntN(1<<ob)),
 			}
 		}
-		ea.reset(1)
-		eg.reset(1)
+		ea.reset(1, -1)
+		eg.reset(1, -1)
 		withAsm := ea.sequences(nil, slices.Clone(seqs))
 		useEncAsm = false
 		withGo := eg.sequences(nil, slices.Clone(seqs))

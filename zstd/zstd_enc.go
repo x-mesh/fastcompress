@@ -80,6 +80,8 @@ type zenc struct {
 	// it is sent compressed
 	tabs, spare [3]*seqTab
 	modes       [3]byte
+	// blks are the blocks of blocksPipelined, kept for their buffers
+	blks []*encBlk
 }
 
 // seqTab is a sequence code table the decoder may hold.
@@ -103,11 +105,17 @@ func Encode(dst, src []byte, level int) []byte {
 		e = &zenc{}
 	}
 	defer zencPool.Put(e)
-	e.reset(level)
+	e.reset(level, len(src))
 	return e.frame(dst, src)
 }
 
-func (e *zenc) reset(level int) {
+// minHashLog is the least size of a hash table that reset chooses for a
+// short input.
+const minHashLog = 10
+
+// reset starts a frame. size is the length of the input, or -1 when the
+// caller does not know it.
+func (e *zenc) reset(level, size int) {
 	e.level = level
 	e.windowLog = 21
 	e.hashLog, e.longLog = 15, 0
@@ -118,6 +126,15 @@ func (e *zenc) reset(level int) {
 		// an 8 MB window raised the ratio of a source tar from 4.61
 		// to 4.71 at the same speed
 		e.windowLog = 23
+	}
+	if size >= 0 {
+		// A table needs no more entries than the input has positions, and
+		// reset fills every entry: with the full tables, the fill took most
+		// of the time for an input of a few KB, 1.25 MB of entries at
+		// level 3.
+		log := uint(max(bits.Len(uint(size)), minHashLog))
+		e.hashLog = min(e.hashLog, log)
+		e.longLog = min(e.longLog, log)
 	}
 	e.window = 1 << e.windowLog
 	e.table = resetTable(e.table, e.hashLog)
@@ -236,9 +253,15 @@ type encBlk struct {
 // finds the sequences of the next blocks while another emits the current
 // one and hashes it.
 func (e *zenc) blocksPipelined(out, src []byte) []byte {
+	// New blocks for each frame grew their literal and sequence buffers
+	// again: that took 2.5 ms for each frame, more than the second
+	// goroutine saved for 1 MB.
 	free := make(chan *encBlk, pipeDepth+2)
-	for range pipeDepth + 2 {
-		free <- &encBlk{}
+	for len(e.blks) < pipeDepth+2 {
+		e.blks = append(e.blks, &encBlk{})
+	}
+	for _, b := range e.blks {
+		free <- b
 	}
 	ch := make(chan *encBlk, pipeDepth)
 	done := make(chan []byte)

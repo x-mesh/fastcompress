@@ -49,7 +49,7 @@ func TestHufAsmMatchesGo(t *testing.T) {
 	}
 	r := rand.New(rand.NewPCG(23, 24))
 	var e zenc
-	e.reset(1)
+	e.reset(1, -1)
 	h := frameHeader{window: 1 << 20}
 	lit := make([]byte, zstdBlockMax+litSlack)
 	decode := func(sec []byte) ([]byte, error) {

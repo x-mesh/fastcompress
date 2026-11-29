@@ -452,7 +452,8 @@ The zstd code of klauspost also has BMI2 assembly on amd64 and sequence assembly
 - The fast level checks the last offset two bytes ahead. Both levels encode a match at one of the last three offsets as a repeat offset.
 - The encoder chooses the predefined, the previous or a new FSE table by its estimated size.
 - The Huffman encoder writes 8 bytes after each 4 symbols, into space that it reserves for the stream. On an M1 Pro, this cut the time to encode the literals of the binaries at level 3 from 32 ms to 8 ms.
-- A large input compresses on two goroutines: one finds the matches, and the other encodes them.
+- A large input compresses on two goroutines: one finds the matches, and the other encodes them. The encoder keeps the block buffers of the two goroutines from one call to the next. New buffers for each call took 2.5 ms, more than the second goroutine saved for a 1 MB input.
+- `Encode` knows the size of its input, and it makes the hash tables no larger than the next power of two above that size, but not smaller than 1,024 entries. A new frame fills every table entry, 1.25 MB at level 3, and for an input of a few KB the fill took most of the time. On the Xeon, 4 KB inputs take 54-62% less time at level 3 and 19% less at level 1, and the output grows by less than 0.1% of the input. A `Writer` does not know the size and uses the full tables.
 
 ![klauspost DecodeAll decodes and executes each block on one goroutine. zstd.Decode uses two goroutines on amd64 and three on arm64, so the next block decodes while the current block executes.](docs/why-fast/zstd-pipeline.svg)
 
