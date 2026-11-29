@@ -62,6 +62,8 @@ _, err = io.Copy(dst, z)
 
 `Read`는 요청한 양과 비슷한 만큼만 해제하되, 적어도 4 KB를 해제합니다. 그다음부터는 해제하는 양을 두 배씩 늘려 최대 1 MB까지 해제합니다. 그래서 여러 스트림의 앞부분만 읽는 프로그램은 각 스트림을 끝까지 해제하지 않습니다.
 
+`Reader`는 `io.WriterTo`를 구현합니다. 그래서 `io.Copy`는 1 MB씩 해제하고, 해제한 데이터를 reader의 버퍼에서 바로 씁니다.
+
 데이터가 이미 메모리에 있으면 `Gunzip`을 쓰세요.
 
 ```go
@@ -72,7 +74,7 @@ text, err := gzip.Gunzip(compressed)
 
 `InflateLimit(dst, src, limit)`은 출력 크기에 한도를 둔 `Inflate`입니다. 출력이 `limit` 바이트를 넘으면 해제를 멈추고, 처음 `limit` 바이트와 `ErrTooLarge`를 반환합니다. 출처를 통제할 수 없는 데이터에 쓰세요. 예를 들어 `compress/flate`는 0으로 채운 64 MB를 65 KB로 압축합니다.
 
-`InflateReader`는 zip 파일의 항목처럼 `io.Reader`로 들어오는 raw DEFLATE 스트림을 읽습니다. `NewInflateReader`, `Read`, `Reset`, `Close`는 `Reader`의 메서드와 같이 동작합니다. `InflateReader`는 스트림 끝을 넘어 입력을 더 읽을 수 있으므로, 스트림 끝에서 멈추는 reader를 넘겨 주세요. `archive/zip`이 해제기에 넘기는 reader는 항목 끝에서 멈춥니다. `zip.Reader` `zr`의 항목을 `InflateReader`로 해제하려면 다음처럼 등록하세요.
+`InflateReader`는 zip 파일의 항목처럼 `io.Reader`로 들어오는 raw DEFLATE 스트림을 읽습니다. `NewInflateReader`, `Read`, `WriteTo`, `Reset`, `Close`는 `Reader`의 메서드와 같이 동작합니다. `InflateReader`는 스트림 끝을 넘어 입력을 더 읽을 수 있으므로, 스트림 끝에서 멈추는 reader를 넘겨 주세요. `archive/zip`이 해제기에 넘기는 reader는 항목 끝에서 멈춥니다. `zip.Reader` `zr`의 항목을 `InflateReader`로 해제하려면 다음처럼 등록하세요.
 
 ```go
 zr.RegisterDecompressor(zip.Deflate, func(r io.Reader) io.ReadCloser {
@@ -413,6 +415,7 @@ klauspost의 zstd 코드도 amd64에는 BMI2 어셈블리, arm64에는 시퀀스
 - BMI2가 있는 amd64에서는 어셈블리 함수가 빠른 루프의 단계를 실행하며, 모든 상태를 레지스터에 둡니다. 컴파일된 Go 루프에서는 시프트 수가 모두 CX를 거쳐야 하고, 일부 값을 단계마다 스택에서 다시 읽습니다. `GOAMD64=v3`만 켰을 때 Go 루프는 8-11% 빨라졌습니다. 런타임은 어셈블리를 선점할 수 없으므로, 호출 한 번은 출력이 약 64 KB가 되면 멈춥니다. 측정한 가장 느린 속도인 출력 바이트당 2.9 ns에서 호출 한 번은 약 0.2 ms가 걸립니다.
 - arm64에서는 어셈블리 함수가 `PMULL` carry-less 곱셈으로 CRC-32를 계산합니다. 128비트 레인 8개를 병렬로 접으며, 속도는 45 GB/s로 `hash/crc32`의 8.4 GB/s보다 빠릅니다.
 - 1 MB를 넘으면 `Gunzip`은 CRC-32를 두 번째 goroutine에서 계산합니다. 넘길 때마다 goroutine을 깨울 수 있으므로, 해제기는 출력을 1 MB 이상씩 넘깁니다.
+- `Reader`와 `InflateReader`는 `Read`가 요청한 양과 비슷한 만큼만 해제하되, 적어도 4 KB를 해제합니다. 그다음부터는 해제하는 양을 두 배씩 늘려 최대 1 MB까지 해제합니다. 그래서 스트림마다 앞부분만 읽는 프로그램은 읽는 양보다 조금 더 해제하는 데 그칩니다. 매번 최대 1 MB를 해제하던 때에는 Xeon에서 스트림 65,536개의 처음 8,000바이트를 읽는 데 18.5초가 걸렸고, 지금 `Reader`로는 0.27초가 걸립니다. 다만 Xeon에서 256 KB 스트림을 `io.ReadAll`로 끝까지 읽는 시간은 1 MB씩 해제할 때보다 13-26% 길었는데, 이 차이는 GC가 켜져 있고 `GOMAXPROCS`가 1보다 클 때만 나타났습니다.
 
 ![compress/gzip은 해제와 CRC-32 계산을 goroutine 하나에서 하고, 1 MB를 넘으면 Gunzip은 해제를 계속하는 동안 두 번째 goroutine에서 CRC-32를 계산합니다.](docs/why-fast/gunzip-crc.svg)
 
