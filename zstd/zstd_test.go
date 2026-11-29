@@ -399,7 +399,7 @@ func FuzzReader(f *testing.F) {
 			zerr = nil
 		}
 		pipeMinSize = old
-		if zerr != err || (err == nil && !bytes.Equal(buf.Bytes(), got)) {
+		if zerr != err || !bytes.Equal(buf.Bytes(), got) {
 			t.Fatalf("WriteTo and Read disagree: %v, %d bytes vs %v, %d bytes", zerr, buf.Len(), err, len(got))
 		}
 		if werr == nil && err == nil {
@@ -581,8 +581,30 @@ func TestReaderWriteTo(t *testing.T) {
 				t.Fatal("WriteTo after Close: no error")
 			}
 		}
+
+		// a Write count that is not in 0..len(p) panics
+		for _, n := range []int{-1, 1 << 30} {
+			z, err := NewReader(bytes.NewReader(text.src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			func() {
+				defer func() {
+					if recover() == nil {
+						t.Errorf("Write count %d: no panic", n)
+					}
+				}()
+				z.WriteTo(countWriter(n))
+			}()
+			z.Close()
+		}
 	})
 }
+
+// countWriter returns its value as the count of each Write.
+type countWriter int
+
+func (w countWriter) Write(p []byte) (int, error) { return int(w), nil }
 
 func readWith(r io.Reader, n int) ([]byte, error) {
 	var out []byte
