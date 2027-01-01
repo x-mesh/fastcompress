@@ -167,7 +167,7 @@ return w.Close()
 
 The decoders skip skippable frames. They do not support dictionaries. A `zstd.Reader` refuses a window larger than 128 MB, as the zstd library does by default. A bad magic number gives `zstd.ErrHeader`, a bad content checksum gives `zstd.ErrChecksum`, and other bad data gives `zstd.ErrCorrupt`.
 
-With more than one CPU, the zstd code uses a second goroutine for 1 MB of data or more. `zstd.Reader`, and `zstd.Decode` on arm64, use a third goroutine. `zstd.Writer` always uses a second goroutine. This makes one call faster, but it uses more CPU time. Set `GOMAXPROCS=1` to use one goroutine. A write error of the writer under a `zstd.Writer` shows at the next `Flush` or `Close`.
+With more than one CPU, the zstd code uses a second goroutine for 1 MB of data or more. `zstd.Reader`, and `zstd.Decode` on arm64, use a third goroutine. `zstd.Writer` always uses a second goroutine, except for a stream of less than 128 KB without a `Flush`. This makes one call faster, but it uses more CPU time. Set `GOMAXPROCS=1` to use one goroutine. A write error of the writer under a `zstd.Writer` shows at the next `Flush` or `Close`.
 
 ## API differences from compress/gzip
 
@@ -454,6 +454,7 @@ The zstd code of klauspost also has BMI2 assembly on amd64 and sequence assembly
 - The Huffman encoder writes 8 bytes after each 4 symbols, into space that it reserves for the stream. On an M1 Pro, this cut the time to encode the literals of the binaries at level 3 from 32 ms to 8 ms.
 - A large input compresses on two goroutines: one finds the matches, and the other encodes them. The encoder keeps the block buffers of the two goroutines from one call to the next. New buffers for each call took 2.5 ms, more than the second goroutine saved for a 1 MB input.
 - `Encode` knows the size of its input, and it makes the hash tables no larger than the next power of two above that size, but not smaller than 1,024 entries. A new frame fills every table entry, 1.25 MB at level 3, and for an input of a few KB the fill took most of the time. On the Xeon, 4 KB inputs take 54-62% less time at level 3 and 19% less at level 1, and the output grows by less than 0.1% of the input. A `Writer` does not know the size and uses the full tables.
+- The input buffer of a `zstd.Writer` grows with the input, and `Close` gives the buffers and the tables back to a pool. A new `Writer` allocated 18 MB at level 3, and for a stream of a few KB this took most of the time. The output does not change.
 
 ![klauspost DecodeAll decodes and executes each block on one goroutine. zstd.Decode uses two goroutines on amd64 and three on arm64, so the next block decodes while the current block executes.](docs/why-fast/zstd-pipeline.svg)
 
