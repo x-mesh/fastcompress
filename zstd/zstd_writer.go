@@ -23,6 +23,7 @@ type Writer struct {
 	level int
 	e     *zenc
 	buf   []byte // history, then the input not yet compressed from start
+	limit int    // buf grows up to this size
 	start int
 	err   error
 
@@ -54,13 +55,8 @@ func (z *Writer) Reset(w io.Writer, level int) {
 	e.reset(level, -1)
 	// two windows and a block: sliding the history back copies a window
 	// for each window compressed
-	n := 2*e.window + zstdBlockMax
-	buf := z.buf
-	if cap(buf) < n {
-		buf = make([]byte, 0, n)
-	}
-	free := z.free
-	*z = Writer{w: w, level: level, e: e, buf: buf[:0], out: z.out[:0], free: free}
+	limit := 2*e.window + zstdBlockMax
+	*z = Writer{w: w, level: level, e: e, buf: z.buf[:0], limit: limit, out: z.out[:0], free: z.free}
 }
 
 // stop ends the emitting goroutine once it has emitted every block sent.
@@ -78,10 +74,13 @@ func (z *Writer) Write(p []byte) (int, error) {
 	}
 	n := len(p)
 	for len(p) > 0 {
-		if len(z.buf) == cap(z.buf) {
+		if len(z.buf) == z.limit {
 			z.slide()
 		}
-		k := copy(z.buf[len(z.buf):cap(z.buf)], p)
+		if len(z.buf) == cap(z.buf) {
+			z.grow(len(p))
+		}
+		k := copy(z.buf[len(z.buf):min(cap(z.buf), z.limit)], p)
 		z.buf = z.buf[:len(z.buf)+k]
 		p = p[k:]
 		for len(z.buf)-z.start >= zstdBlockMax {
@@ -146,6 +145,26 @@ func (z *Writer) Close() error {
 	return nil
 }
 
+// minWriterBuf is the least size of the input buffer, and a stream that
+// needs more than bigWriterBuf gets a buffer of the full size.
+const (
+	minWriterBuf = 4 << 10
+	bigWriterBuf = 1 << 20
+)
+
+// grow makes room in buf for n more bytes, or for as many as the limit
+// allows. A buffer of the full size, 16 MB at level 3, took most of the time
+// of a stream of a few KB.
+func (z *Writer) grow(n int) {
+	size := max(2*cap(z.buf), len(z.buf)+n, minWriterBuf)
+	if size > bigWriterBuf {
+		size = z.limit
+	}
+	buf := make([]byte, len(z.buf), size)
+	copy(buf, z.buf)
+	z.buf = buf
+}
+
 // slide keeps the last window of history and moves it to the start of buf.
 func (z *Writer) slide() {
 	shift := z.start - z.e.window
@@ -164,7 +183,8 @@ func (z *Writer) block(end int, last bool) {
 	e := z.e
 	blk := z.buf[z.start:end]
 	run := len(blk) > 0 && isRun(blk)
-	if z.ch == nil && runtime.GOMAXPROCS(0) > 1 {
+	// with no block after this one, another goroutine saves no time
+	if z.ch == nil && !last && runtime.GOMAXPROCS(0) > 1 {
 		z.ch = make(chan *encBlk, pipeDepth)
 		z.ack = make(chan struct{})
 		if z.free == nil {
