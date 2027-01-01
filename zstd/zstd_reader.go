@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"sync"
 )
 
 // A Reader keeps at most this much history, libzstd's default window
@@ -28,6 +29,7 @@ type Reader struct {
 
 	x    zexec
 	hist []byte // output; the last window bytes are the frame's history
+	room int    // hist grows up to this size before it slides
 	r    int    // next unread byte in hist
 	err  error
 
@@ -54,27 +56,46 @@ type zinput struct {
 	fuse bool
 }
 
+// readerMem is the memory of a Reader that Close gives back: the buffer of
+// its zinput and its history.
+type readerMem struct {
+	buf, hist []byte
+}
+
+var readerPool sync.Pool
+
+// maxPoolHist is the largest history that Close gives back: the space for
+// the 8 MB window of zstd levels up to 19, and for that of the Writer. The
+// history of a 128 MB window is 256 MB.
+const maxPoolHist = 3*(8<<20) + zstdBlockMax + zOutMargin
+
 // NewReader reads the first zstd frame header from src. It returns
 // io.EOF when src is empty.
 func NewReader(src io.Reader) (*Reader, error) {
 	z := &Reader{}
 	if err := z.Reset(src); err != nil {
+		z.Close()
 		return nil, err
 	}
 	return z, nil
 }
 
 // Reset discards the state of z and reads the first frame header from src,
-// as NewReader does, keeping z's buffers.
+// as NewReader does. It keeps z's buffers, or takes buffers from a pool after
+// Close.
 func (z *Reader) Reset(src io.Reader) error {
 	z.stop()
 	in, hist := z.in, z.hist
 	if in == nil {
-		in = &zinput{
+		m, _ := readerPool.Get().(*readerMem)
+		if m == nil {
 			// litSlack past the end lets raw literals be read in place
-			buf: make([]byte, zstdStreamIn, zstdStreamIn+litSlack),
-			d:   zdecPool.Get().(*zdec),
+			m = &readerMem{buf: make([]byte, zstdStreamIn, zstdStreamIn+litSlack)}
 		}
+		if hist == nil {
+			hist = m.hist
+		}
+		in = &zinput{buf: m.buf, d: zdecPool.Get().(*zdec)}
 	}
 	d := in.d
 	if d.seqs == nil {
@@ -163,13 +184,18 @@ func (z *Reader) WriteTo(w io.Writer) (int64, error) {
 	}
 }
 
-// Close returns z's decoder state for reuse. It does not close the
+// Close returns z's decoder state and buffers for reuse. It does not close the
 // underlying reader. Reset makes z usable again.
 func (z *Reader) Close() error {
 	z.stop()
 	if z.in != nil {
 		z.in.d.copyRaw, z.in.d.splitSeqs = false, false
 		zdecPool.Put(z.in.d)
+		m := &readerMem{buf: z.in.buf}
+		if cap(z.hist) <= maxPoolHist {
+			m.hist = z.hist[:0]
+		}
+		readerPool.Put(m)
 	}
 	z.in, z.hist, z.r = nil, nil, 0
 	z.err = errClosed
@@ -441,11 +467,22 @@ func (z *Reader) exec(it *zitem) {
 		if w > 8<<20 {
 			extra = w
 		}
-		if need := w + extra + zstdBlockMax + zOutMargin; cap(z.hist) < need {
-			z.hist = make([]byte, 0, need)
+		z.room = w + extra + zstdBlockMax + zOutMargin
+		if x.fcs < uint64(z.room) {
+			z.room = min(z.room, int(x.fcs)+x.blockMax+zOutMargin)
 		}
 	}
-	if cap(z.hist)-len(z.hist) < x.blockMax+zOutMargin {
+	if need := len(z.hist) + x.blockMax + zOutMargin; need > cap(z.hist) && cap(z.hist) < z.room {
+		// The full size at once, 24 MB for a frame of a Writer at level 3,
+		// took most of the time of a stream of a few KB.
+		size := max(2*cap(z.hist), need)
+		if size > 1<<20 {
+			size = max(z.room, need)
+		}
+		hist := make([]byte, len(z.hist), size)
+		copy(hist, z.hist)
+		z.hist = hist
+	} else if need > cap(z.hist) {
 		keep := min(len(z.hist), x.window)
 		shift := len(z.hist) - keep
 		copy(z.hist, z.hist[shift:])
