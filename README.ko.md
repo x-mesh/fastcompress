@@ -167,7 +167,7 @@ return w.Close()
 
 해제기는 skippable 프레임을 건너뛰고, 사전(dictionary)은 지원하지 않습니다. `zstd.Reader`는 zstd 라이브러리의 기본값처럼 128 MB보다 큰 윈도를 거부합니다. magic number가 잘못되면 `zstd.ErrHeader`, 콘텐츠 체크섬이 틀리면 `zstd.ErrChecksum`, 그 밖의 잘못된 데이터는 `zstd.ErrCorrupt`를 반환합니다.
 
-CPU가 둘 이상이면 zstd 코드는 1 MB 이상의 데이터에 두 번째 goroutine을 씁니다. `zstd.Reader`와, arm64에서의 `zstd.Decode`는 세 번째 goroutine을 씁니다. `zstd.Writer`는 항상 두 번째 goroutine을 씁니다. 그래서 호출 한 번은 빨라지지만 CPU 시간은 더 듭니다. goroutine 하나만 쓰려면 `GOMAXPROCS=1`로 설정하세요. `zstd.Writer` 아래 writer에서 난 쓰기 오류는 다음 `Flush`나 `Close`에서 드러납니다.
+CPU가 둘 이상이면 zstd 코드는 1 MB 이상의 데이터에 두 번째 goroutine을 씁니다. `zstd.Reader`와, arm64에서의 `zstd.Decode`는 세 번째 goroutine을 씁니다. `zstd.Writer`는 항상 두 번째 goroutine을 쓰지만, `Flush` 없이 128 KB 미만을 쓰는 스트림은 예외입니다. 그래서 호출 한 번은 빨라지지만 CPU 시간은 더 듭니다. goroutine 하나만 쓰려면 `GOMAXPROCS=1`로 설정하세요. `zstd.Writer` 아래 writer에서 난 쓰기 오류는 다음 `Flush`나 `Close`에서 드러납니다.
 
 ## compress/gzip과 다른 API
 
@@ -453,6 +453,7 @@ klauspost의 zstd 코드도 amd64에는 BMI2 어셈블리, arm64에는 시퀀스
 - Huffman 인코더는 스트림용으로 확보한 공간에 심볼 4개마다 8바이트를 씁니다. M1 Pro에서 레벨 3 바이너리의 리터럴을 인코딩하는 시간이 32 ms에서 8 ms로 줄었습니다.
 - 큰 입력은 goroutine 두 개로 압축합니다. 하나는 매치를 찾고, 다른 하나는 인코딩합니다. 인코더는 두 goroutine이 주고받는 블록 버퍼를 다음 호출에도 다시 씁니다. 호출마다 새 버퍼를 만들면 2.5 ms가 들었고, 1 MB 입력에서는 두 번째 goroutine으로 줄인 시간보다 컸습니다.
 - `Encode`는 입력 크기를 알고 있으므로, 해시 테이블을 그 크기 바로 위의 2의 거듭제곱보다 크게 잡지 않습니다. 다만 항목 수가 1,024개보다 적어지지는 않습니다. 새 프레임은 테이블 항목을 모두 채우는데, 레벨 3에서는 1.25 MB이고 몇 KB짜리 입력에서는 이 채우기에 시간 대부분이 들었습니다. Xeon에서 4 KB 입력은 레벨 3에서 54-62%, 레벨 1에서 19% 덜 걸리고, 출력은 입력의 0.1% 미만만큼 커집니다. `Writer`는 크기를 모르므로 테이블 전체를 씁니다.
+- `zstd.Writer`의 입력 버퍼는 입력에 맞춰 커지고, `Close`는 버퍼와 테이블을 풀에 돌려줍니다. 전에는 새 `Writer`가 레벨 3에서 18 MB를 할당했고, 몇 KB짜리 스트림에서는 여기에 시간 대부분이 들었습니다. 출력은 바뀌지 않습니다.
 
 ![klauspost DecodeAll은 블록마다 해석과 실행을 goroutine 하나에서 하고, zstd.Decode는 amd64에서 goroutine 2개, arm64에서 3개를 써서 현재 블록을 실행하는 동안 다음 블록을 해석합니다.](docs/why-fast/zstd-pipeline.svg)
 
