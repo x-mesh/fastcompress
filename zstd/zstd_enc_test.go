@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"testing"
+	"time"
 )
 
 func TestRoundTrip(t *testing.T) {
@@ -360,21 +361,34 @@ func TestWriterError(t *testing.T) {
 	}
 }
 
+// emitters returns the number of emitting goroutines of all Writers.
+func emitters() int {
+	buf := make([]byte, 1<<20)
+	return bytes.Count(buf[:runtime.Stack(buf, true)], []byte("zstd.(*Writer).emitter("))
+}
+
 // Close ends the emitting goroutine also after Flush returned a write error.
 func TestWriterCloseAfterError(t *testing.T) {
 	if runtime.GOMAXPROCS(0) < 2 {
 		t.Skip("one CPU: a Writer has no goroutine")
 	}
+	before := emitters()
 	w := NewWriter(&budgetWriter{}, 1)
 	w.Write([]byte("x"))
 	if err := w.Flush(); err != io.ErrShortWrite {
 		t.Fatalf("Flush: got %v", err)
 	}
+	if n := emitters(); n != before+1 {
+		t.Fatalf("%d emitting goroutines after Flush, want %d", n, before+1)
+	}
 	for range 2 {
 		if err := w.Close(); err != io.ErrShortWrite {
 			t.Errorf("Close: got %v", err)
 		}
-		if w.ch != nil {
+	}
+	// the goroutine returns just after Close stops waiting for it
+	for end := time.Now().Add(5 * time.Second); emitters() > before; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
 			t.Fatal("the emitting goroutine still runs after Close")
 		}
 	}
