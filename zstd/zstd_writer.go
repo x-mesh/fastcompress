@@ -144,6 +144,7 @@ func (z *Writer) sync() {
 // gives z's buffers back to a pool; Reset makes z usable again.
 func (z *Writer) Close() error {
 	if z.err != nil {
+		z.stop()
 		if z.err == errWriterClosed {
 			return nil
 		}
