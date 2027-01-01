@@ -123,6 +123,7 @@ func (z *Writer) sync() {
 // and writes the output. It does not close the underlying writer.
 func (z *Writer) Close() error {
 	if z.err != nil {
+		z.stop()
 		if z.err == errWriterClosed {
 			return nil
 		}

@@ -360,6 +360,35 @@ func TestWriterError(t *testing.T) {
 	}
 }
 
+// Close ends the emitting goroutine also after Flush returned a write error.
+func TestWriterCloseAfterError(t *testing.T) {
+	if runtime.GOMAXPROCS(0) < 2 {
+		t.Skip("one CPU: a Writer has no goroutine")
+	}
+	w := NewWriter(&budgetWriter{}, 1)
+	w.Write([]byte("x"))
+	if err := w.Flush(); err != io.ErrShortWrite {
+		t.Fatalf("Flush: got %v", err)
+	}
+	for range 2 {
+		if err := w.Close(); err != io.ErrShortWrite {
+			t.Errorf("Close: got %v", err)
+		}
+		if w.ch != nil {
+			t.Fatal("the emitting goroutine still runs after Close")
+		}
+	}
+	var buf bytes.Buffer
+	w.Reset(&buf, 1)
+	w.Write([]byte("hello"))
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Decode(buf.Bytes()); err != nil || string(got) != "hello" {
+		t.Fatalf("after Reset: %q, %v", got, err)
+	}
+}
+
 // sampleData returns n bytes of random runs, short periods and repeats from
 // far back, as the gzip package's tests do.
 func sampleData(r *rand.Rand, n int) []byte {
