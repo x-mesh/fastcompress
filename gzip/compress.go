@@ -181,7 +181,7 @@ func (c *compressor) deflate(dst, src []byte) []byte {
 			c.m.shift(d)
 		}
 		if c.stored {
-			c.reserveStored(len(src) - start)
+			c.reserveStored(len(src)-start, len(c.e.bw.out)-len(dst))
 		}
 		c.block(src[off:], start-off, end-off, end == len(src))
 		if end == len(src) {
@@ -192,12 +192,14 @@ func (c *compressor) deflate(dst, src []byte) []byte {
 
 // reserveStored makes room for n more bytes of input as stored blocks when
 // the output is full. Doubling instead copied the output of data that does not
-// compress several times. It grows the output to at most 16 times its size: an
-// input that starts with such data may compress later.
-func (c *compressor) reserveStored(n int) {
+// compress several times. The room is at most 16 times the written bytes that
+// this stream has in the output: the input may compress later, and the caller
+// may append to a large slice.
+func (c *compressor) reserveStored(n, written int) {
 	out := c.e.bw.out
-	if cap(out)-len(out) < blockSize+16 {
-		c.e.bw.out = growOut(out, min(n+n/blockSize*5+64, 16*len(out)))
+	n += n/blockSize*5 + 64
+	if cap(out)-len(out) < min(n, blockSize+64) {
+		c.e.bw.out = append(make([]byte, 0, len(out)+min(n, 16*written)), out...)
 	}
 }
 

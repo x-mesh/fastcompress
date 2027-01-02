@@ -1,6 +1,9 @@
 package gzip
 
-import "unsafe"
+import (
+	"bytes"
+	"unsafe"
+)
 
 const (
 	// A block shorter than this always takes the normal path.
@@ -14,11 +17,11 @@ const (
 	sampleSize    = 64
 	maxSquares    = 115
 
-	// repeats puts probeStep positions in a row into its table and then
-	// looks up every probeStep-th position. A repeat at any distance from
-	// probeStep up to half a block then meets the table.
-	probeStep = 512
-	probeBits = 12
+	// repeats searches the shortPeriod bytes before every periodStep-th
+	// position, and keeps other positions in a table of 1<<anchorBits entries.
+	shortPeriod = 1024
+	periodStep  = 4096
+	anchorBits  = 12
 )
 
 // storeDirectly reports whether block writes buf[start:end] as a stored
@@ -28,7 +31,7 @@ const (
 //
 // Byte counts alone do not show that data does not compress: random data that
 // repeats has the same counts. So the block before must be a stored one, and
-// the block must have no long repeats.
+// the block must have no repeats.
 func (c *compressor) storeDirectly(b []byte) bool {
 	return c.stored && c.level <= 6 && len(b) >= minStoredProbe && looksRandom(b) && !repeats(b)
 }
@@ -56,36 +59,39 @@ func looksRandom(b []byte) bool {
 	return true
 }
 
-// repeats reports whether b repeats the 8 bytes at one of the first positions
-// of its halves.
+// repeats reports whether it finds 8 bytes that occur twice in b within the
+// window.
 //
-// The loads go through an unsafe pointer. len(b) is at least minStoredProbe,
-// so a half has more than probeStep+8 bytes, and every load of 8 bytes is in b.
+// It looks only at the positions of the zero bytes, about 1 in 256 in random
+// data. The content chooses these positions, so both copies of a repeat have
+// them at the same places, at any distance. bytes.IndexByte finds them much
+// faster than a loop that hashes every position. A short period may have no
+// zero byte, so a second search covers the short distances.
+//
+// The loads go through an unsafe pointer: i is at most len(b)-8, and the table
+// holds only such positions.
 func repeats(b []byte) bool {
-	p := unsafe.Pointer(unsafe.SliceData(b))
-	hash := func(v uint64) uint64 { return v * 0xcf1bbcdcb7a56463 >> (64 - probeBits) }
-	// an entry 0 is position 0: a lookup compares the bytes there in vain
-	var table [1 << probeBits]uint16
-	insert := func(start int) {
-		for i := start; i < start+probeStep; i++ {
-			table[hash(load64(p, i))] = uint16(i)
-		}
-	}
-	insert(0)
-	half := len(b) / 2
-	// from the middle of a step, so that a distance that is a multiple of
-	// probeStep does not depend on the first position alone
-	for i := probeStep * 3 / 2; i <= len(b)-8; i += probeStep {
-		// The lookups pass the positions before they go in: one of them may
-		// be a window after the first positions.
-		if half >= 0 && i >= half+probeStep {
-			insert(half)
-			half = -1
-		}
-		v := load64(p, i)
-		if load64(p, int(table[hash(v)])) == v {
+	last := len(b) - 8
+	for i := shortPeriod; i <= last; i += periodStep {
+		if bytes.Contains(b[i-shortPeriod:i+7], b[i:i+8]) {
 			return true
 		}
+	}
+	p := unsafe.Pointer(unsafe.SliceData(b))
+	// an entry is a position plus 1, and 0 is empty
+	var table [1 << anchorBits]uint32
+	for i := 0; i <= last; i++ {
+		n := bytes.IndexByte(b[i:last+1], 0)
+		if n < 0 {
+			break
+		}
+		i += n
+		v := load64(p, i)
+		h := v * 0xcf1bbcdcb7a56463 >> (64 - anchorBits)
+		if j := int(table[h]) - 1; j >= 0 && i-j <= windowSize && load64(p, j) == v {
+			return true
+		}
+		table[h] = uint32(i + 1)
 	}
 	return false
 }
