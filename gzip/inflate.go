@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"sync"
 )
 
 var (
@@ -41,6 +42,16 @@ const (
 )
 
 type decoder struct {
+	decoderState
+
+	// Each dynamic block writes the parts of these that it reads.
+	lens  [320]uint16
+	work  [288]uint16
+	codes [lenTableSize + distTableSize]uint32
+}
+
+// decoderState is the part of a decoder that a new stream resets.
+type decoderState struct {
 	in   []byte
 	ip   int
 	hold uint64
@@ -69,11 +80,11 @@ type decoder struct {
 
 	blocks chan<- []byte
 	sent   int
-
-	lens  [320]uint16
-	work  [288]uint16
-	codes [lenTableSize + distTableSize]uint32
 }
+
+// decoderPool keeps the 10 KB of a decoder. For a stream of 100 bytes, its
+// allocation took most of the time.
+var decoderPool = sync.Pool{New: func() any { return new(decoder) }}
 
 var fixedLit, fixedDist []uint32
 
@@ -138,9 +149,14 @@ func InflateLimit(dst, src []byte, limit int) ([]byte, int, error) {
 // Those bytes are never written again, so a reader may use them while
 // decoding continues.
 func inflate(dst, src []byte, blocks chan<- []byte, lim int) ([]byte, int, error) {
-	d := decoder{in: src, out: dst, base: len(dst), blocks: blocks, sent: len(dst), lim: lim}
+	d := decoderPool.Get().(*decoder)
+	d.decoderState = decoderState{in: src, out: dst, base: len(dst), blocks: blocks, sent: len(dst), lim: lim}
 	err := d.step()
-	return d.out, d.ip, err
+	out, n := d.out, d.ip
+	// the pool must not keep the caller's slices alive
+	d.decoderState = decoderState{}
+	decoderPool.Put(d)
+	return out, n, err
 }
 
 // more reads the next input chunk from src, keeping the unread bytes and the
