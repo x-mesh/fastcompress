@@ -422,8 +422,8 @@ func (e *encoder) writeStored(raw []byte, final bool) {
 }
 
 // writeBlock writes e.tokens, which encode raw, as the smallest of a stored,
-// fixed or dynamic block.
-func (e *encoder) writeBlock(raw []byte, final bool) {
+// fixed or dynamic block. It reports whether the block is a stored one.
+func (e *encoder) writeBlock(raw []byte, final bool) (isStored bool) {
 	if checkCounts {
 		e.verifyCounts(raw)
 	}
@@ -442,6 +442,7 @@ func (e *encoder) writeBlock(raw []byte, final bool) {
 	switch {
 	case stored < fixed && stored < dynamic:
 		e.writeStored(raw, final)
+		return true
 	case fixed <= dynamic:
 		e.bw.write(last|1<<1, 3)
 		e.writeTokens(raw, fixed, fixedLitLen[:], fixedLitCode[:], fixedDistLen[:], fixedDistCode[:])
@@ -450,6 +451,7 @@ func (e *encoder) writeBlock(raw []byte, final bool) {
 		e.writeDynamicHeader()
 		e.writeTokens(raw, dynamic, e.litLen[:], e.litCode[:], e.distLen[:], e.distCode[:])
 	}
+	return false
 }
 
 // checkCounts makes writeBlock recount the frequencies from the tokens. The

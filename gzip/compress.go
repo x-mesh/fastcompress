@@ -95,6 +95,8 @@ type compressor struct {
 	fast  fastMatcher
 	dual  dualMatcher
 	lazy  lazyMatcher
+	// stored tells that the block before in the stream is a stored one
+	stored bool
 	// buf is the window of a Writer
 	buf []byte
 }
@@ -112,6 +114,7 @@ func getCompressor(level int) *compressor {
 
 func (c *compressor) reset(level int) {
 	c.level = level
+	c.stored = false
 	// a Writer keeps its output buffer from one stream to the next
 	c.e.bw = bitWriter{out: c.e.bw.out[:0]}
 	c.m = nil
@@ -134,13 +137,17 @@ func (c *compressor) block(buf []byte, start, end int, final bool) {
 		c.e.writeStored(buf[start:end], final)
 		return
 	}
+	if c.m != nil && c.storeDirectly(buf[start:end]) {
+		c.e.writeStored(buf[start:end], final)
+		return
+	}
 	c.e.startBlock()
 	if c.m == nil {
 		c.e.literals(buf[start:end])
 	} else {
 		c.m.encode(&c.e, buf, start, end)
 	}
-	c.e.writeBlock(buf[start:end], final)
+	c.stored = c.e.writeBlock(buf[start:end], final)
 }
 
 // Deflate appends src to dst as one raw DEFLATE stream at the given level
@@ -173,10 +180,30 @@ func (c *compressor) deflate(dst, src []byte) []byte {
 			off += d
 			c.m.shift(d)
 		}
+		if c.stored {
+			c.reserveStored(len(src)-start, len(c.e.bw.out)-len(dst))
+		}
 		c.block(src[off:], start-off, end-off, end == len(src))
 		if end == len(src) {
 			return c.e.finish()
 		}
+	}
+}
+
+// reserveStored makes room for n more bytes of input as stored blocks when
+// the output is full. Doubling instead copied the output of data that does not
+// compress several times. The room is at most 16 times the written bytes that
+// this stream has in the output: the input may compress later, and the caller
+// may append to a large slice.
+func (c *compressor) reserveStored(n, written int) {
+	out := c.e.bw.out
+	n += n/blockSize*5 + 64
+	if cap(out)-len(out) < min(n, blockSize+64) {
+		// 16*written can overflow an int of 32 bits
+		if written < n/16 {
+			n = 16 * written
+		}
+		c.e.bw.out = append(make([]byte, 0, len(out)+n), out...)
 	}
 }
 
