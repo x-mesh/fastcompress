@@ -30,13 +30,22 @@ const (
 	maxHeaderString = 512
 )
 
+// maxRatio is the most output bytes that DEFLATE gives for an input byte: a
+// match of 258 bytes takes at least 1 bit for its length and 1 for its
+// distance.
+const maxRatio = 258 * 8 / 2
+
 // Gunzip decodes every gzip member in src and returns the concatenated data.
 func Gunzip(src []byte) ([]byte, error) {
 	size := 0
 	if len(src) >= 4 {
 		// ISIZE of the last member is only a hint: it is mod 2^32 and
-		// covers one member
-		size = int(binary.LittleEndian.Uint32(src[len(src)-4:]))
+		// covers one member. A size that src cannot decode to is damaged or
+		// not a size, and could make 25 bytes of input allocate 4 GB.
+		hint := uint64(binary.LittleEndian.Uint32(src[len(src)-4:]))
+		if hint <= maxRatio*uint64(len(src)) && hint <= uint64(noLimit) {
+			size = int(hint)
+		}
 	}
 	out := make([]byte, 0, size+fastOutMargin)
 	for len(src) > 0 {

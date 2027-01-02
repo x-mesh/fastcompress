@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"runtime"
 	"sync"
 	"testing"
 )
@@ -92,9 +93,7 @@ func TestGunzipMembers(t *testing.T) {
 					} else {
 						bad[r.IntN(len(bad))] ^= 1 << r.IntN(8)
 					}
-					// Gunzip allocates the size that the last 4 bytes give,
-					// up to 4 GB.
-					if len(bad) < 4 || binary.LittleEndian.Uint32(bad[len(bad)-4:]) > 1<<20 {
+					if len(bad) == 0 {
 						continue
 					}
 					want, wantErr := stdGunzipErr(bad)
@@ -126,6 +125,49 @@ func TestGunzipMemberHistory(t *testing.T) {
 	second = append(second, make([]byte, 40)...)
 	if _, err := Gunzip(append(first, second...)); err != ErrCorrupt {
 		t.Errorf("error %v, want %v", err, ErrCorrupt)
+	}
+}
+
+// TestGunzipSizeHint changes the size at the end of a short stream. Gunzip
+// must not allocate more than the stream can decode to.
+func TestGunzipSizeHint(t *testing.T) {
+	comp, err := Gzip([]byte("hello"), 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []uint32{6, 1 << 20, 1<<31 - 1, 1 << 31, 1<<32 - 1} {
+		bad := bytes.Clone(comp)
+		binary.LittleEndian.PutUint32(bad[len(bad)-4:], size)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err := Gunzip(bad)
+		runtime.ReadMemStats(&after)
+		if err != ErrChecksum {
+			t.Errorf("size %d: error %v, want %v", size, err, ErrChecksum)
+		}
+		if n := after.TotalAlloc - before.TotalAlloc; n > 1<<18 {
+			t.Errorf("size %d: Gunzip of %d bytes allocated %d bytes", size, len(bad), n)
+		}
+	}
+}
+
+// TestGunzipExactSize checks that Gunzip allocates the output once, also for
+// data that compresses as much as DEFLATE can.
+func TestGunzipExactSize(t *testing.T) {
+	for _, n := range []int{0, 1, 300, 100_000, 10 << 20} {
+		for _, level := range []int{1, 6, 9} {
+			comp, err := Gzip(make([]byte, n), level)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := Gunzip(comp)
+			if err != nil || len(out) != n {
+				t.Fatalf("%d zeros, level %d: %d bytes, error %v", n, level, len(out), err)
+			}
+			if limit := n + n/4 + 1024; cap(out) > limit {
+				t.Errorf("%d zeros, level %d: capacity %d, want at most %d", n, level, cap(out), limit)
+			}
+		}
 	}
 }
 
