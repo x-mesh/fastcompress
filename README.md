@@ -4,7 +4,7 @@ English | [한국어](README.ko.md)
 
 ![Three decoders write the same line of a 100 MB log at gzip level 1 on an Apple M1 Pro. fastcompress takes 67.5 ms, klauspost 223 ms and compress/gzip 310 ms.](docs/why-fast/overview.svg)
 
-fastcompress decodes and encodes gzip, DEFLATE and zstd data in Go, without cgo. On an Apple M1 Pro, it decodes a 100 MB log about 3.3 times faster than `klauspost/compress/gzip`, at the speed of the system zlib on macOS. On an Intel Xeon, its zstd decoder and encoder are faster than `klauspost/compress/zstd` on each file that we measured.
+fastcompress decodes and encodes gzip, DEFLATE and zstd data in Go, without cgo. On an Apple M1 Pro, it decodes a 100 MB log about 3.3 times faster than `klauspost/compress/gzip`, at the speed of the system zlib on macOS. On an Intel Xeon, its zstd decoder and encoder are faster than `klauspost/compress/zstd` on each file that we measured. Those files have 45 MB or more. For streams of a few KB, see [Short streams and random data](#short-streams-and-random-data).
 
 [Why fastcompress is fast](#why-fastcompress-is-fast) tells how the code differs from `compress/gzip` and `klauspost/compress`.
 
@@ -69,6 +69,8 @@ If the data is already in memory, use `Gunzip`:
 ```go
 text, err := gzip.Gunzip(compressed)
 ```
+
+`Gunzip` has no limit on the output. It allocates the size that the end of the input gives, but it ignores a size that is more than 1,032 times the input, which is the most that DEFLATE can give.
 
 `Inflate(dst, src)` decodes one raw DEFLATE stream. It appends the result to `dst` and returns the number of input bytes it used.
 
@@ -164,6 +166,8 @@ if _, err := io.Copy(w, src); err != nil {
 }
 return w.Close()
 ```
+
+Call `Close` on each `zstd.Reader` and `zstd.Writer`. It gives the buffers back to a pool, and the next `NewReader` or `NewWriter` uses them again. Thus, a program can make a new one for each short stream. A `Writer` gives its buffers back only if `Close` returns no error. `Reset` starts a new stream on the same reader or writer.
 
 The decoders skip skippable frames. They do not support dictionaries. A `zstd.Reader` refuses a window larger than 128 MB, as the zstd library does by default. A bad magic number gives `zstd.ErrHeader`, a bad content checksum gives `zstd.ErrChecksum`, and other bad data gives `zstd.ErrCorrupt`.
 
@@ -381,6 +385,34 @@ go run . -stream -n 9 /path/to/*.zst
 go run . -compress 3 -zstd -n 9 /path/to/files/*
 ```
 
+### Short streams and random data
+
+These tables compare v0.7.4 with v0.7.3. The machine is an Intel Xeon Gold 6128 (6 cores, 12 threads) with Linux and Go 1.27.1, and not the Xeon of the tables above. The log is synthetic, and each stream gets the next piece of it. The values are medians of 15 runs of 30 ms, in a random order. Other programs also ran on the machine. In a second measurement, the medians for klauspost and v0.7.4 changed by up to 23% in the first table and up to 4% in the second. The program that we used for these tables is not in the `bench` module.
+
+The first table shows the time in microseconds for one zstd stream. "New" makes a reader or a writer for each stream and closes it. "Reset" uses one again. Both libraries have their default concurrency. The reads decode streams that `zstd.Writer` wrote at level 3.
+
+| Stream | klauspost v1.20.3, new | klauspost v1.20.3, reset | v0.7.3, new | v0.7.4, new | v0.7.4, reset |
+|---|---|---|---|---|---|
+| Write 4 KB, level 1 | 233 | 24 | 403 | 32 | 32 |
+| Write 4 KB, level 3 | 784 | 36 | 1917 | 93 | 93 |
+| Write 64 KB, level 1 | 994 | 318 | 533 | 274 | 258 |
+| Write 64 KB, level 3 | 1166 | 455 | 2022 | 462 | 404 |
+| Read 4 KB | 835 | 40 | 3204 | 53 | 49 |
+| Read 64 KB | 867 | 166 | 3228 | 130 | 135 |
+
+In v0.7.4, a new reader or writer takes about the same time as one that you reset. For 4 KB streams at level 3, a klauspost `Encoder` that you reset is about 2.5 times faster than `zstd.Writer`. If the data is in memory, use `zstd.Encode`, which makes its hash tables for the size of the input.
+
+The second table shows the time in milliseconds for gzip and DEFLATE. For random data, `Deflate` writes into an output buffer that the caller uses again, and the klauspost `Writer` is reset. For the gzip members, the klauspost `Reader` is reset, and the fastcompress columns are `Gunzip`, which allocates its output.
+
+| Data | klauspost v1.20.3 | v0.7.3 | v0.7.4 |
+|---|---|---|---|
+| Compress 8 MB of random bytes, level 1 | 1.61 | 7.67 | 2.48 |
+| Compress 8 MB of random bytes, level 6 | 2.35 | 9.89 | 2.52 |
+| Decompress 5,000 members of 100 bytes | 16.9 | 34.3 | 7.3 |
+| Decompress 2,000 members of 1,000 bytes | 13.8 | 18.7 | 6.4 |
+
+klauspost is faster for random data. The time for small members depends on their contents, because a dynamic block needs new decode tables. The members in the table have dynamic blocks. In a separate test, 5,000 members of 100 bytes with fixed blocks took 2.1 ms, and klauspost took 3.6 ms.
+
 ## Why fastcompress is fast
 
 ### Compared with compress/gzip and klauspost/compress
@@ -430,6 +462,7 @@ The zstd code of klauspost also has BMI2 assembly on amd64 and sequence assembly
 - Each table entry holds the code length plus the extra bits. One shift removes a code and its extra bits.
 - Root tables of 10 and 7 bits, so fewer codes need a second table lookup. If the tables do not fit, the decoder uses 9 and 6 bits.
 - The decoder builds each table with the libdeflate method. It writes each code once, and one copy doubles the filled part of the table at each next code length. zlib writes each table entry separately. On the Xeon, the literal/length and distance tables of a block of the log at level 6 take 1.2 µs instead of 3.4 µs.
+- `Gunzip`, `Inflate` and `InflateLimit` keep the decoder and its tables in a pool. A new decoder for each gzip member had to clear about 10 KB, and for members of 100 bytes this took most of the time.
 - The code lengths in the header of a dynamic block come from 8-byte refills of the bit buffer, not from one byte at a time.
 - The table load for the next symbol starts before the refill, so the two delays overlap.
 - The decoder reads the next symbol before it copies a match.
@@ -475,7 +508,7 @@ The match search of the compressor also loads input through `unsafe` pointers:
 
 The token writer stores 8 bytes at a time through an `unsafe` pointer. Before each block, it reserves the bytes for the bits that the symbol counts of the block give, plus 16 bytes. The tests recount the symbols of each block from its tokens, and they stop if the counts are different.
 
-The tests compare the decoder output with `compress/flate` and `compress/gzip` on random and fuzz input. They decode the compressor output with `compress/flate`, `compress/gzip` and fastcompress. The tests run with `-race` and with `-gcflags=all=-d=checkptr`. These checks do not see into assembly. Other tests and a fuzz test make sure that the assembly loop and the Go loop decode the same data and refuse the same data. On Linux, a test puts the input and the output of the decoder next to pages that the process cannot access. An access past the end of a buffer then stops the test. The CI also runs the Go loop with `-tags purego`. We ran the decoder tests on darwin/arm64, linux/arm64 and linux/amd64. We ran the compressor tests on linux/amd64 only.
+The tests compare the decoder output with `compress/flate` and `compress/gzip` on random and fuzz input. They decode the compressor output with `compress/flate`, `compress/gzip` and fastcompress. The tests run with `-race` and with `-gcflags=all=-d=checkptr`. These checks do not see into assembly. Other tests and a fuzz test make sure that the assembly loop and the Go loop decode the same data and refuse the same data. On Linux, a test puts the input and the output of the decoder next to pages that the process cannot access. An access past the end of a buffer then stops the test. The CI also runs the Go loop with `-tags purego`. It runs the decoder and the compressor tests on linux/amd64, linux/arm64 and darwin/arm64.
 
 The zstd decoder also uses `unsafe` pointers and assembly without bounds checks. These limits keep each access in its buffer:
 
