@@ -4,7 +4,7 @@
 
 ![gzip 레벨 1로 압축된 100 MB 로그를 Apple M1 Pro에서 해제할 때, 세 해제기가 같은 로그 줄을 출력합니다. fastcompress는 67.5 ms, klauspost는 223 ms, compress/gzip은 310 ms가 걸립니다.](docs/why-fast/overview.svg)
 
-fastcompress는 gzip, DEFLATE, zstd 데이터를 cgo 없이 Go로 압축하고 해제합니다. Apple M1 Pro에서 100 MB 로그를 `klauspost/compress/gzip`보다 약 3.3배 빠르게 해제하며, 이 속도는 macOS 시스템 zlib과 같은 수준입니다. Intel Xeon에서 측정한 모든 파일에서 zstd 해제와 압축이 `klauspost/compress/zstd`보다 빨랐습니다.
+fastcompress는 gzip, DEFLATE, zstd 데이터를 cgo 없이 Go로 압축하고 해제합니다. Apple M1 Pro에서 100 MB 로그를 `klauspost/compress/gzip`보다 약 3.3배 빠르게 해제하며, 이 속도는 macOS 시스템 zlib과 같은 수준입니다. Intel Xeon에서 측정한 모든 파일에서 zstd 해제와 압축이 `klauspost/compress/zstd`보다 빨랐습니다. 이 파일들은 모두 45 MB 이상입니다. 몇 KB짜리 스트림의 결과는 [짧은 스트림과 무작위 데이터](#짧은-스트림과-무작위-데이터)에 있습니다.
 
 `compress/gzip`, `klauspost/compress`와 코드가 어떻게 다른지는 [fastcompress가 빠른 이유](#fastcompress가-빠른-이유)에 정리했습니다.
 
@@ -69,6 +69,8 @@ _, err = io.Copy(dst, z)
 ```go
 text, err := gzip.Gunzip(compressed)
 ```
+
+`Gunzip`에는 출력 한도가 없습니다. 입력 끝에 적힌 크기만큼 메모리를 할당하되, 그 크기가 DEFLATE의 최대 비율인 입력의 1,032배를 넘으면 무시합니다.
 
 `Inflate(dst, src)`는 raw DEFLATE 스트림 하나를 해제합니다. 결과를 `dst` 뒤에 붙이고, 사용한 입력 바이트 수를 반환합니다.
 
@@ -164,6 +166,8 @@ if _, err := io.Copy(w, src); err != nil {
 }
 return w.Close()
 ```
+
+`zstd.Reader`와 `zstd.Writer`는 다 쓰면 `Close`를 호출해 주세요. `Close`는 버퍼를 풀에 돌려주고, 다음 `NewReader`나 `NewWriter`가 이 버퍼를 다시 씁니다. 그래서 짧은 스트림마다 새로 만들어도 됩니다. `Writer`는 `Close`가 오류 없이 끝났을 때만 버퍼를 돌려줍니다. `Reset`은 같은 reader나 writer로 새 스트림을 시작합니다.
 
 해제기는 skippable 프레임을 건너뛰고, 사전(dictionary)은 지원하지 않습니다. `zstd.Reader`는 zstd 라이브러리의 기본값처럼 128 MB보다 큰 윈도를 거부합니다. magic number가 잘못되면 `zstd.ErrHeader`, 콘텐츠 체크섬이 틀리면 `zstd.ErrChecksum`, 그 밖의 잘못된 데이터는 `zstd.ErrCorrupt`를 반환합니다.
 
@@ -380,6 +384,34 @@ go run . -stream -n 9 /path/to/*.zst
 go run . -compress 3 -zstd -n 9 /path/to/files/*
 ```
 
+### 짧은 스트림과 무작위 데이터
+
+아래 표는 v0.7.4를 v0.7.3과 비교합니다. 측정 환경은 Intel Xeon Gold 6128(6코어, 12스레드), Linux, Go 1.27.1이며, 위 표의 Xeon과는 다른 머신입니다. 로그는 합성 데이터이고, 스트림마다 로그의 다음 조각을 썼습니다. 값은 30 ms씩 무작위 순서로 15회 실행한 시간의 중앙값입니다. 이 머신에서 다른 프로그램도 실행 중이었습니다. 한 번 더 측정했을 때 klauspost와 v0.7.4의 중앙값은 첫째 표에서 최대 23%, 둘째 표에서 최대 4% 달라졌습니다. 이 표에 쓴 측정 프로그램은 `bench` 모듈에 들어 있지 않습니다.
+
+첫째 표는 zstd 스트림 하나의 시간을 마이크로초로 보여 줍니다. "새로 생성"은 스트림마다 reader나 writer를 만들고 닫으며, "reset"은 하나를 다시 씁니다. 두 라이브러리 모두 기본 동시성을 씁니다. 읽기에서는 `zstd.Writer`가 레벨 3으로 쓴 스트림을 해제합니다.
+
+| 스트림 | klauspost v1.20.3, 새로 생성 | klauspost v1.20.3, reset | v0.7.3, 새로 생성 | v0.7.4, 새로 생성 | v0.7.4, reset |
+|---|---|---|---|---|---|
+| 쓰기 4 KB, 레벨 1 | 233 | 24 | 403 | 32 | 32 |
+| 쓰기 4 KB, 레벨 3 | 784 | 36 | 1917 | 93 | 93 |
+| 쓰기 64 KB, 레벨 1 | 994 | 318 | 533 | 274 | 258 |
+| 쓰기 64 KB, 레벨 3 | 1166 | 455 | 2022 | 462 | 404 |
+| 읽기 4 KB | 835 | 40 | 3204 | 53 | 49 |
+| 읽기 64 KB | 867 | 166 | 3228 | 130 | 135 |
+
+v0.7.4에서는 reader나 writer를 새로 만들어도 reset할 때와 시간이 비슷합니다. 레벨 3의 4 KB 스트림에서는 reset한 klauspost `Encoder`가 `zstd.Writer`보다 약 2.5배 빠릅니다. 데이터가 메모리에 있으면 입력 크기에 맞춰 해시 테이블을 만드는 `zstd.Encode`를 쓰세요.
+
+둘째 표는 gzip과 DEFLATE의 시간을 밀리초로 보여 줍니다. 무작위 데이터에서 `Deflate`는 호출자가 재사용하는 출력 버퍼에 쓰고, klauspost `Writer`는 reset합니다. gzip 멤버에서 klauspost `Reader`는 reset하고, fastcompress 열은 출력을 새로 할당하는 `Gunzip`입니다.
+
+| 데이터 | klauspost v1.20.3 | v0.7.3 | v0.7.4 |
+|---|---|---|---|
+| 무작위 8 MB 압축, 레벨 1 | 1.61 | 7.67 | 2.48 |
+| 무작위 8 MB 압축, 레벨 6 | 2.35 | 9.89 | 2.52 |
+| 100바이트 멤버 5,000개 해제 | 16.9 | 34.3 | 7.3 |
+| 1,000바이트 멤버 2,000개 해제 | 13.8 | 18.7 | 6.4 |
+
+무작위 데이터에서는 klauspost가 더 빠릅니다. 작은 멤버의 해제 시간은 내용에 따라 달라집니다. dynamic 블록마다 해제 테이블을 새로 만들어야 하기 때문입니다. 표의 멤버는 dynamic 블록을 씁니다. 별도 시험에서 fixed 블록을 쓰는 100바이트 멤버 5,000개는 2.1 ms, klauspost는 3.6 ms가 걸렸습니다.
+
 ## fastcompress가 빠른 이유
 
 ### compress/gzip, klauspost/compress와 다른 점
@@ -429,6 +461,7 @@ klauspost의 zstd 코드도 amd64에는 BMI2 어셈블리, arm64에는 시퀀스
 - 테이블 항목마다 코드 길이와 추가 비트를 함께 담습니다. 시프트 한 번으로 코드와 추가 비트를 함께 제거합니다.
 - 루트 테이블이 10비트와 7비트라서 두 번째 테이블을 조회해야 하는 코드가 적습니다. 테이블이 들어가지 않으면 9비트와 6비트를 씁니다.
 - 해제기는 libdeflate 방식으로 테이블을 만듭니다. 코드마다 한 번만 쓰고, 다음 코드 길이로 넘어갈 때마다 채운 부분을 복사 한 번으로 두 배로 늘립니다. zlib은 테이블 항목을 하나씩 따로 씁니다. Xeon에서 레벨 6 로그의 블록 하나에 대한 리터럴/길이 테이블과 거리 테이블을 만드는 데 3.4 µs 대신 1.2 µs가 걸립니다.
+- `Gunzip`, `Inflate`, `InflateLimit`은 해제기와 테이블을 풀에 두고 다시 씁니다. 전에는 gzip 멤버마다 새 해제기의 약 10 KB를 0으로 채워야 했고, 100바이트 멤버에서는 여기에 시간 대부분이 들었습니다.
 - dynamic 블록 헤더의 코드 길이는 1바이트씩이 아니라 비트 버퍼를 8바이트씩 채워 읽습니다.
 - 다음 심볼의 테이블 로드를 버퍼 채우기보다 먼저 시작해 두 지연을 겹칩니다.
 - 매치를 복사하기 전에 다음 심볼을 읽습니다.
@@ -474,7 +507,7 @@ klauspost의 zstd 코드도 amd64에는 BMI2 어셈블리, arm64에는 시퀀스
 
 토큰 writer는 `unsafe` 포인터로 8바이트씩 씁니다. 블록마다 시작하기 전에, 블록의 심볼 개수로 계산한 비트에 16바이트를 더한 만큼 공간을 확보합니다. 테스트는 각 블록의 토큰에서 심볼 개수를 다시 세고, 개수가 다르면 멈춥니다.
 
-테스트는 랜덤 입력과 fuzz 입력에서 해제기 출력을 `compress/flate`, `compress/gzip`과 비교합니다. 압축기 출력은 `compress/flate`, `compress/gzip`, fastcompress로 해제합니다. 테스트는 `-race`와 `-gcflags=all=-d=checkptr`로 실행합니다. 이 검사는 어셈블리 안을 보지 못합니다. 그래서 별도 테스트와 fuzz 테스트가 어셈블리 루프와 Go 루프가 같은 데이터를 같게 해제하고 같은 데이터를 거부하는지 확인합니다. Linux에서는 해제기의 입력과 출력을 프로세스가 접근할 수 없는 페이지 옆에 두는 테스트가 있어서, 버퍼 끝을 넘는 접근이 일어나면 테스트가 멈춥니다. CI는 `-tags purego`로 Go 루프도 실행합니다. 해제기 테스트는 darwin/arm64, linux/arm64, linux/amd64에서 실행했고, 압축기 테스트는 linux/amd64에서만 실행했습니다.
+테스트는 랜덤 입력과 fuzz 입력에서 해제기 출력을 `compress/flate`, `compress/gzip`과 비교합니다. 압축기 출력은 `compress/flate`, `compress/gzip`, fastcompress로 해제합니다. 테스트는 `-race`와 `-gcflags=all=-d=checkptr`로 실행합니다. 이 검사는 어셈블리 안을 보지 못합니다. 그래서 별도 테스트와 fuzz 테스트가 어셈블리 루프와 Go 루프가 같은 데이터를 같게 해제하고 같은 데이터를 거부하는지 확인합니다. Linux에서는 해제기의 입력과 출력을 프로세스가 접근할 수 없는 페이지 옆에 두는 테스트가 있어서, 버퍼 끝을 넘는 접근이 일어나면 테스트가 멈춥니다. CI는 `-tags purego`로 Go 루프도 실행합니다. CI는 해제기와 압축기 테스트를 linux/amd64, linux/arm64, darwin/arm64에서 실행합니다.
 
 zstd 해제기도 경계 검사 없이 `unsafe` 포인터와 어셈블리를 씁니다. 다음 조건이 모든 접근을 버퍼 안에 묶어 둡니다.
 
