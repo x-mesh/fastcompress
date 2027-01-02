@@ -92,6 +92,17 @@ func TestReserveStored(t *testing.T) {
 	}
 }
 
+// TestReserveStoredLongStream covers an int of 32 bits, where 16 times the
+// written bytes is too large.
+func TestReserveStoredLongStream(t *testing.T) {
+	const n = 1 << 20
+	c := getCompressor(6)
+	c.reserveStored(n, 1<<27)
+	if room := cap(c.e.bw.out); room < n || room > 2*n {
+		t.Errorf("reserveStored made room for %d bytes, want about %d", room, n)
+	}
+}
+
 // TestStoredReset checks that a pooled compressor does not carry the kind of
 // its last block into the next stream.
 func TestStoredReset(t *testing.T) {

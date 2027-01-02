@@ -199,7 +199,11 @@ func (c *compressor) reserveStored(n, written int) {
 	out := c.e.bw.out
 	n += n/blockSize*5 + 64
 	if cap(out)-len(out) < min(n, blockSize+64) {
-		c.e.bw.out = append(make([]byte, 0, len(out)+min(n, 16*written)), out...)
+		// 16*written can overflow an int of 32 bits
+		if written < n/16 {
+			n = 16 * written
+		}
+		c.e.bw.out = append(make([]byte, 0, len(out)+n), out...)
 	}
 }
 
